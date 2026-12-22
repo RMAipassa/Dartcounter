@@ -1632,8 +1632,9 @@ function PlayerPanel({
           {Array.from({ length: 3 - recent.length }, (_, index) => <span key={`empty-${index}`} aria-hidden="true" className="scoreChip">–</span>)}
           {recent.map((turn) => <span key={turn.id} className="scoreChip" data-bust={turn.isBust} aria-label={turn.isBust ? 'Bust' : undefined}>{turn.isBust ? 'Bust' : turn.scoreTotal}</span>)}
         </div>
-        {isX01 ? <div className="scoreAverages" aria-label="Three-dart averages">
-          <span>Leg <b>{legAverage?.toFixed(1) ?? '–'}</b></span><span>Match <b>{stats?.threeDartAvg?.toFixed(1) ?? '–'}</b></span>
+        {isX01 || practice ? <div className="scoreAverages" aria-label="Three-dart averages">
+          <span>{practice ? 'Leg avg' : 'Leg'} <b>{legAverage?.toFixed(1) ?? '–'}</b></span>
+          {isX01 ? <span>Match <b>{stats?.threeDartAvg?.toFixed(1) ?? '–'}</b></span> : null}
         </div> : null}
         {outRule ? <div className="scoreCheckout" aria-live={isCurrent ? 'polite' : undefined}>{checkout ? <span>{checkout}</span> : null}</div> : null}
       </div>
