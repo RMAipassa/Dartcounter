@@ -12,7 +12,7 @@ const root = path.resolve(__dirname, '..')
 const { io } = createRequire(path.join(root, 'web', 'package.json'))('socket.io-client')
 
 test('captures real-board visits through an external bridge', { timeout: 15_000 }, (t) => exerciseBoard(t, 'bridge'))
-test('saves, tests, and uses a Board Manager address without a bridge', { timeout: 15_000 }, (t) => exerciseBoard(t, 'settings'))
+test('a player requests a board through the public URL and scores after host approval', { timeout: 15_000 }, (t) => exerciseBoard(t, 'settings'))
 
 async function exerciseBoard(t, source) {
   const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-autodarts-'))
@@ -90,18 +90,35 @@ async function exerciseBoard(t, source) {
     assert.equal((await post(`${serverUrl}/api/auth/autodarts-credentials`, { token: 'test-pairing-key' }, login.token)).ok, true)
   } else {
     assert.equal((await post(boardSettings, { boardUrl })).message, 'Not authenticated')
-    const forwarded = await post(boardSettings, { boardUrl }, login.token, { 'x-forwarded-host': 'dartcounter.example' })
-    assert.equal(forwarded.ok, false)
-    assert.match(forwarded.message, /localhost/)
     assert.equal((await post(boardSettings, { boardUrl: 'file:///tmp/board' }, login.token)).ok, false)
 
-    const saved = await post(boardSettings, { boardUrl: `${boardUrl}/` }, login.token, { origin: 'http://localhost:3000' })
-    assert.equal(saved.ok, true, saved.message)
-    assert.equal(saved.user.autodartsBoardUrl, boardUrl)
-    assert.equal(saved.user.autodartsDeviceId, null)
-    assert.equal(saved.user.hasAutodartsCredentials, false)
-    const stored = JSON.parse(await readFile(path.join(cwd, 'data', 'auth-store.json'), 'utf8'))
-    assert.equal(stored.users[0].autodartsBoardUrl, boardUrl)
+    const forwarded = { 'x-forwarded-host': 'dartcounter.example' }
+    const requested = await post(boardSettings, { boardUrl: `${boardUrl}/` }, login.token, forwarded)
+    assert.equal(requested.ok, true, requested.message)
+    assert.equal(requested.user.autodartsBoardUrl, null)
+    assert.equal(requested.user.autodartsPendingBoardUrl, boardUrl)
+    assert.match((await post(`${boardSettings}/test`, {}, login.token)).message, /waiting for host approval/)
+
+    const reviews = `${boardSettings}/requests`
+    const review = `${reviews}/${login.user.id}`
+    assert.equal((await fetch(reviews, { headers: { authorization: `Bearer ${login.token}`, ...forwarded } })).status, 403)
+    assert.equal((await post(review, { boardUrl, approve: true }, login.token, forwarded)).ok, false)
+
+    const operator = await post(`${serverUrl}/api/auth/register`, { email: 'operator@example.test', password: 'autodarts-test-01' })
+    assert.equal(operator.ok, true)
+    const headers = { authorization: `Bearer ${operator.token}`, origin: 'http://localhost:3000' }
+    const list = await fetch(reviews, { headers }).then((response) => response.json())
+    assert.equal(list.requests[0].boardUrl, boardUrl)
+    assert.equal(list.requests[0].userId, login.user.id)
+    const stale = await post(review, { boardUrl: `${boardUrl}/wrong`, approve: true }, operator.token)
+    assert.equal(stale.ok, false)
+    assert.equal((await post(review, { boardUrl, approve: true }, operator.token)).ok, true)
+
+    const data = JSON.parse(await readFile(path.join(cwd, 'data', 'auth-store.json'), 'utf8'))
+    const stored = data.users.find((user) => user.id === login.user.id)
+    assert.equal(stored.autodartsBoardUrl, boardUrl)
+    assert.equal(stored.autodartsPendingBoardUrl, null)
+    assert.equal(data.users.find((user) => user.id === operator.user.id).autodartsBoardUrl, undefined)
 
     state.running = false
     const stopped = await post(`${boardSettings}/test`, {}, login.token)
@@ -168,6 +185,13 @@ async function exerciseBoard(t, source) {
   ])
 
   if (!bridgeUrl) {
+    const replacement = await post(boardSettings, { boardUrl: 'http://127.0.0.1:3180' }, login.token, { 'x-forwarded-host': 'dartcounter.example' })
+    assert.equal(replacement.user.autodartsBoardUrl, boardUrl)
+    assert.equal(replacement.user.autodartsPendingBoardUrl, 'http://127.0.0.1:3180')
+    const cancelled = await post(boardSettings, { cancelRequest: true }, login.token)
+    assert.equal(cancelled.user.autodartsBoardUrl, boardUrl)
+    assert.equal(cancelled.user.autodartsPendingBoardUrl, null)
+
     const disconnected = snapshotWhere((s) => s.room.autodarts.status === 'DISCONNECTED')
     const removed = await post(boardSettings, { boardUrl: null }, login.token)
     assert.equal(removed.user.autodartsBoardUrl, null)

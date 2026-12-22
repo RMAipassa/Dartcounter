@@ -13,7 +13,7 @@ export default function AutodartsGuidePage() {
 
       <div className="card" style={{ padding: 16 }}>
         <div style={{ fontSize: 16, marginBottom: 8 }}>2) Save and test the board address</div>
-        <div className="help">Sign in and open <a href="/account#boards">Account → Boards</a>. Paste the Board Manager address, click <strong>Save board</strong>, then <strong>Test connection</strong>. Dartcounter itself needs to be able to reach the address. If you use a public Dartcounter URL, save the address from localhost on the Dartcounter machine, or sign in as a server admin.</div>
+        <div className="help">Sign in and open <a href="/account#boards">Account → Boards</a>. Paste the Board Manager address and click <strong>Save board</strong>. If it needs approval, the host can approve it under <strong>Board requests</strong> while signed in on localhost or as a server admin. Click <strong>Check approval</strong>, then <strong>Test connection</strong>. Dartcounter itself needs to be able to reach the address.</div>
       </div>
 
       <div className="card" style={{ padding: 16 }}>

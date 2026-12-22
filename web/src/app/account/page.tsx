@@ -14,10 +14,18 @@ type MeUser = {
   displayName: string
   autodartsDeviceId: string | null
   autodartsBoardUrl: string | null
+  autodartsPendingBoardUrl: string | null
   hasAutodartsCredentials: boolean
   autodartsApiBase: string | null
   autodartsWsBase: string | null
   createdAt: number
+}
+
+type AutodartsBoardRequest = {
+  userId: string
+  displayName: string
+  email: string
+  boardUrl: string
 }
 
 type MeStats = {
@@ -215,6 +223,8 @@ export default function AccountPage() {
   const [autodartsDeviceIdInput, setAutodartsDeviceIdInput] = useState('')
   const [autodartsBoardUrlInput, setAutodartsBoardUrlInput] = useState('')
   const [boardFeedback, setBoardFeedback] = useState<{ message: string; error: boolean } | null>(null)
+  const [boardRequests, setBoardRequests] = useState<AutodartsBoardRequest[] | null>(null)
+  const [boardRequestError, setBoardRequestError] = useState<string | null>(null)
   const [autodartsTokenInput, setAutodartsTokenInput] = useState('')
   const [autodartsEmailInput, setAutodartsEmailInput] = useState('')
   const [autodartsPasswordInput, setAutodartsPasswordInput] = useState('')
@@ -261,10 +271,15 @@ export default function AccountPage() {
   useEffect(() => {
     if (!me) return
     setAutodartsDeviceIdInput(me.autodartsDeviceId ?? '')
-    setAutodartsBoardUrlInput(me.autodartsBoardUrl ?? '')
+    setAutodartsBoardUrlInput(me.autodartsPendingBoardUrl ?? me.autodartsBoardUrl ?? '')
     setAutodartsApiBaseInput(me.autodartsApiBase ?? '')
     setAutodartsWsBaseInput(me.autodartsWsBase ?? '')
   }, [me])
+
+  useEffect(() => {
+    if (section !== 'boards' || !me?.id) return
+    void refreshAutodartsBoardRequests(serverUrl, setBoardRequests)
+  }, [me?.id, section, serverUrl])
 
   useEffect(() => {
     if (!me) {
@@ -430,6 +445,8 @@ export default function AccountPage() {
       setAutodartsDeviceIdInput('')
       setAutodartsBoardUrlInput('')
       setBoardFeedback(null)
+      setBoardRequests(null)
+      setBoardRequestError(null)
       setAutodartsTokenInput('')
       setAutodartsEmailInput('')
       setAutodartsPasswordInput('')
@@ -575,7 +592,7 @@ export default function AccountPage() {
     }
   }
 
-  async function configureLocalBoard(action: 'save' | 'remove' | 'test') {
+  async function configureLocalBoard(action: 'save' | 'remove' | 'cancel' | 'test') {
     setBoardFeedback(null)
     setBusy(true)
     try {
@@ -583,19 +600,59 @@ export default function AccountPage() {
       if (!token) throw new Error('Not signed in')
 
       const isTest = action === 'test'
+      const body = action === 'cancel'
+        ? { cancelRequest: true }
+        : { boardUrl: action === 'remove' ? null : autodartsBoardUrlInput.trim() }
       const res = await fetch(`${serverUrl}/api/auth/autodarts-board${isTest ? '/test' : ''}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: isTest ? undefined : JSON.stringify({ boardUrl: action === 'remove' ? null : autodartsBoardUrlInput.trim() }),
+        body: isTest ? undefined : JSON.stringify(body),
       })
       const data = await res.json().catch(() => null)
       if (!res.ok || !data?.ok) throw new Error(data?.message ?? 'Could not update your Autodarts board.')
 
       if (data.user) setMe(data.user)
-      const message = data.message ?? (action === 'remove' ? 'Board address removed.' : 'Board address saved.')
+      const messages = { cancel: 'Board request cancelled.', remove: 'Board address removed.', save: 'Board address saved.', test: 'Board reachable.' }
+      const message = data.message ?? messages[action]
       setBoardFeedback({ message, error: false })
+      if (data.user && boardRequests) void refreshAutodartsBoardRequests(serverUrl, setBoardRequests)
     } catch (error) {
       setBoardFeedback({ message: error instanceof Error ? error.message : String(error), error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function checkBoardApproval() {
+    setBoardFeedback(null)
+    setBusy(true)
+    try {
+      await refreshMe(serverUrl, setMe, setStats)
+    } catch {
+      setBoardFeedback({ message: 'Could not check the board request.', error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function reviewBoardRequest(request: AutodartsBoardRequest, approve: boolean) {
+    setBoardRequestError(null)
+    setBusy(true)
+    try {
+      const token = localStorage.getItem('dc_authToken')
+      if (!token) throw new Error('Not signed in')
+      const res = await fetch(`${serverUrl}/api/auth/autodarts-board/requests/${encodeURIComponent(request.userId)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ boardUrl: request.boardUrl, approve }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok) throw new Error(data?.message ?? 'Could not update the board request.')
+
+      setBoardRequests((requests) => requests?.filter((item) => item.userId !== request.userId) ?? null)
+      if (request.userId === me?.id) await refreshMe(serverUrl, setMe, setStats)
+    } catch (error) {
+      setBoardRequestError(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
     }
@@ -686,6 +743,8 @@ export default function AccountPage() {
   const requestCount = (friends?.incoming.length ?? 0) + incomingChallenges.length + incomingInvites.length
   const resetting = Boolean(!me && resetToken)
   const currentSection = (!me && section === 'friends') || resetting ? 'overview' : section
+  const boardStatus = me?.autodartsPendingBoardUrl ? 'Awaiting approval'
+    : me?.autodartsBoardUrl || me?.autodartsDeviceId ? 'Board saved' : 'No board linked'
   const tabs: Array<{ id: AccountSection; label: string; count?: number }> = [
     { id: 'overview', label: me ? 'Overview' : 'Sign in' },
     ...(me ? [{ id: 'friends' as const, label: 'Friends', count: requestCount }] : []),
@@ -708,7 +767,7 @@ export default function AccountPage() {
 
       <SectionPanel group="account" id="boards" active={currentSection}>
         <section className="card sectionCard col">
-          <div className="row spread"><h2 className="sectionTitle">Your Autodarts board</h2><span className="pill">{me?.autodartsBoardUrl || me?.autodartsDeviceId ? 'Board saved' : 'No board linked'}</span></div>
+          <div className="row spread"><h2 className="sectionTitle">Your Autodarts board</h2><span className="pill">{boardStatus}</span></div>
           {me ? <>
             <label className="settingsField">Board Manager address
               <input
@@ -729,9 +788,32 @@ export default function AccountPage() {
               {me.autodartsBoardUrl ? <button className="btn" disabled={busy} onClick={() => void configureLocalBoard('remove')}>Remove address</button> : null}
               <Link className="btn" href="/autodarts">Setup guide</Link>
             </div>
+            {me.autodartsPendingBoardUrl ? <>
+              <p className="help">The Dartcounter host can approve <strong>{me.autodartsPendingBoardUrl}</strong> under Account → Boards → Board requests.</p>
+              <div className="row">
+                <button className="btn" disabled={busy} onClick={() => void checkBoardApproval()}>Check approval</button>
+                <button className="btn" disabled={busy} onClick={() => void configureLocalBoard('cancel')}>Cancel request</button>
+              </div>
+            </> : null}
             {boardFeedback ? <p className={boardFeedback.error ? 'formError' : 'help'} role={boardFeedback.error ? 'alert' : 'status'}>{boardFeedback.message}</p> : null}
           </> : <><p className="help sectionMuted">Sign in to link a personal board.</p><div className="row"><button className="btn btnPrimary" onClick={() => selectSection('overview')}>Sign in</button><Link className="btn" href="/autodarts">Setup guide</Link></div></>}
         </section>
+        {me && boardRequests ? <section className="card sectionCard col">
+          <div className="row spread">
+            <h2 className="sectionTitle">Board requests</h2>
+            <button className="btn" disabled={busy} onClick={() => void refreshAutodartsBoardRequests(serverUrl, setBoardRequests)}>Refresh requests</button>
+          </div>
+          {boardRequests.length ? boardRequests.map((request) => (
+            <div className="row spread" key={request.userId}>
+              <div className="col"><strong>{request.displayName} ({request.email})</strong><span className="help">{request.boardUrl}</span></div>
+              <div className="row">
+                <button className="btn btnPrimary" disabled={busy} onClick={() => void reviewBoardRequest(request, true)}>Approve</button>
+                <button className="btn" disabled={busy} onClick={() => void reviewBoardRequest(request, false)}>Decline</button>
+              </div>
+            </div>
+          )) : <p className="help sectionMuted">No pending board requests.</p>}
+          {boardRequestError ? <p className="formError" role="alert">{boardRequestError}</p> : null}
+        </section> : null}
         {me ? <details className="card sectionCard sectionFold"><summary>External Autodarts bridge</summary><div className="col">
               <label className="settingsField">Board ID
               <input
@@ -1127,6 +1209,20 @@ async function refreshGlobalRecords(serverUrl: string, setRecords: (r: GlobalRec
     return
   }
   setRecords(data.records)
+}
+
+async function refreshAutodartsBoardRequests(serverUrl: string, setRequests: (requests: AutodartsBoardRequest[] | null) => void): Promise<void> {
+  const token = localStorage.getItem('dc_authToken')
+  if (!token) return
+  try {
+    const res = await fetch(`${serverUrl}/api/auth/autodarts-board/requests`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const data = await res.json()
+    setRequests(res.ok && data?.ok && Array.isArray(data.requests) ? data.requests : null)
+  } catch {
+    setRequests(null)
+  }
 }
 
 async function refreshBridgeHealth(serverUrl: string, setBridge: (b: BridgeHealth | null) => void): Promise<void> {

@@ -10,6 +10,7 @@ type UserRecord = {
   passwordHash: string
   autodartsDeviceId?: string | null
   autodartsBoardUrl?: string | null
+  autodartsPendingBoardUrl?: string | null
   autodartsToken?: string | null
   autodartsEmail?: string | null
   autodartsPassword?: string | null
@@ -65,6 +66,7 @@ export type PublicUser = {
   displayName: string
   autodartsDeviceId: string | null
   autodartsBoardUrl: string | null
+  autodartsPendingBoardUrl: string | null
   hasAutodartsCredentials: boolean
   autodartsApiBase: string | null
   autodartsWsBase: string | null
@@ -293,16 +295,27 @@ export function setUserAutodartsDevice(args: { userId: string; deviceId: string 
   return toPublicUser(user)
 }
 
-export function setUserAutodartsBoardUrl(userId: string, boardUrl: string | null): PublicUser | null {
+export function listAutodartsBoardRequests() {
+  return db.users.flatMap((user) => {
+    const boardUrl = user.autodartsPendingBoardUrl
+    return boardUrl ? [{ userId: user.id, displayName: user.displayName, email: user.email, boardUrl }] : []
+  })
+}
+
+export function setUserAutodartsBoard(
+  userId: string,
+  changes: { boardUrl?: string | null; pendingBoardUrl: string | null },
+): PublicUser | null {
   const user = db.users.find((u) => u.id === userId)
   if (!user) return null
 
-  const previous = user.autodartsBoardUrl
-  user.autodartsBoardUrl = boardUrl
+  const previous = { autodartsBoardUrl: user.autodartsBoardUrl, autodartsPendingBoardUrl: user.autodartsPendingBoardUrl }
+  if (changes.boardUrl !== undefined) user.autodartsBoardUrl = changes.boardUrl
+  user.autodartsPendingBoardUrl = changes.pendingBoardUrl
   try {
     persistDb()
   } catch (error) {
-    user.autodartsBoardUrl = previous
+    Object.assign(user, previous)
     throw error
   }
   return toPublicUser(user)
@@ -420,6 +433,7 @@ function toPublicUser(u: UserRecord): PublicUser {
     displayName: u.displayName,
     autodartsDeviceId: u.autodartsDeviceId ?? null,
     autodartsBoardUrl: u.autodartsBoardUrl ?? null,
+    autodartsPendingBoardUrl: u.autodartsPendingBoardUrl ?? null,
     hasAutodartsCredentials: Boolean(
       (u.autodartsToken && u.autodartsToken.trim()) ||
         (u.autodartsEmail && u.autodartsEmail.trim() && u.autodartsPassword && u.autodartsPassword.trim()),

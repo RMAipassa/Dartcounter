@@ -19,13 +19,14 @@ import {
   getUserById,
   getUserAutodartsCredentials,
   getUserBySessionToken,
+  listAutodartsBoardRequests,
   listFriendState,
   removeFriend,
   registerUser,
   respondToFriendRequest,
   revokeSession,
   sendFriendRequest,
-  setUserAutodartsBoardUrl,
+  setUserAutodartsBoard,
   setUserAutodartsCredentials,
   setUserAutodartsDevice,
 } from './auth/store'
@@ -142,6 +143,10 @@ function isLocalSettingsRequest(req: express.Request): boolean {
   if (!URL.canParse(origin)) return false
   const url = new URL(origin)
   return (url.protocol === 'http:' || url.protocol === 'https:') && loopbackHost.test(url.host)
+}
+
+function canManageAutodartsBoards(req: express.Request, user: { id: string; email: string }): boolean {
+  return isAdminUser(user) || isLocalSettingsRequest(req)
 }
 
 const smtpHost = process.env.SMTP_HOST?.trim() || ''
@@ -305,8 +310,14 @@ const updateAutodartsDeviceSchema = z.object({
   deviceId: z.string().trim().min(1).max(96).nullable().optional(),
 })
 
-const updateAutodartsBoardUrlSchema = z.object({
-  boardUrl: z.string().trim().min(1).max(2048).nullable(),
+const autodartsBoardAddressSchema = z.string().trim().min(1).max(2048)
+const updateAutodartsBoardSchema = z.union([
+  z.object({ boardUrl: autodartsBoardAddressSchema.nullable() }),
+  z.object({ cancelRequest: z.literal(true) }),
+])
+const reviewAutodartsBoardRequestSchema = z.object({
+  boardUrl: autodartsBoardAddressSchema,
+  approve: z.boolean(),
 })
 
 const updateAutodartsCredentialsSchema = z.object({
@@ -716,30 +727,33 @@ app.post('/api/auth/autodarts-board', (req, res) => {
     return
   }
 
-  const parsed = updateAutodartsBoardUrlSchema.safeParse(req.body)
+  const parsed = updateAutodartsBoardSchema.safeParse(req.body)
   if (!parsed.success) {
     res.status(400).json({ ok: false, message: 'Enter the Board Manager address.' })
     return
   }
 
-  let boardUrl: string | null = null
-  if (parsed.data.boardUrl !== null) {
-    if (!isAdminUser(user) && !isLocalSettingsRequest(req)) {
-      res.status(403).json({ ok: false, message: 'To save a board address, open Dartcounter on its host using localhost, or sign in as a server admin.' })
-      return
+  const changes: Parameters<typeof setUserAutodartsBoard>[1] = { pendingBoardUrl: null }
+  if ('boardUrl' in parsed.data) {
+    if (parsed.data.boardUrl === null) {
+      changes.boardUrl = null
+    } else {
+      const url = URL.canParse(parsed.data.boardUrl) ? new URL(parsed.data.boardUrl) : null
+      if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
+        res.status(400).json({ ok: false, message: 'Enter a Board Manager address starting with http:// or https://, without a username or password.' })
+        return
+      }
+      if (url.origin === user.autodartsBoardUrl || canManageAutodartsBoards(req, user)) {
+        changes.boardUrl = url.origin
+      } else {
+        changes.pendingBoardUrl = url.origin
+      }
     }
-
-    const url = URL.canParse(parsed.data.boardUrl) ? new URL(parsed.data.boardUrl) : null
-    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
-      res.status(400).json({ ok: false, message: 'Enter a Board Manager address starting with http:// or https://, without a username or password.' })
-      return
-    }
-    boardUrl = url.origin
   }
 
   let updated
   try {
-    updated = setUserAutodartsBoardUrl(user.id, boardUrl)
+    updated = setUserAutodartsBoard(user.id, changes)
   } catch {
     res.status(500).json({ ok: false, message: 'Could not save your board address.' })
     return
@@ -749,13 +763,55 @@ app.post('/api/auth/autodarts-board', (req, res) => {
     return
   }
 
-  if (user.autodartsBoardUrl !== boardUrl) {
-    for (const room of listLiveX01RoomsForUser(user.id)) {
-      syncRoomAutodartsBinding(room.code)
-      emitSnapshot(room.code)
-    }
+  if (user.autodartsBoardUrl !== updated.autodartsBoardUrl) syncUserAutodartsRooms(user.id)
+  if (updated.autodartsPendingBoardUrl) {
+    res.status(202).json({ ok: true, user: updated, message: 'Board request sent. The Dartcounter host needs to approve it under Account → Boards.' })
+    return
   }
   res.json({ ok: true, user: updated })
+})
+
+app.get('/api/auth/autodarts-board/requests', (req, res) => {
+  const user = requireAuthedUser(req)
+  if (!user) {
+    res.status(401).json({ ok: false, message: 'Not authenticated' })
+    return
+  }
+  if (!canManageAutodartsBoards(req, user)) {
+    res.status(403).json({ ok: false, message: 'Only the Dartcounter host or a server admin can review board requests.' })
+    return
+  }
+
+  res.json({ ok: true, requests: listAutodartsBoardRequests() })
+})
+
+app.post('/api/auth/autodarts-board/requests/:userId', (req, res) => {
+  const operator = requireAuthedUser(req)
+  if (!operator) {
+    res.status(401).json({ ok: false, message: 'Not authenticated' })
+    return
+  }
+  if (!canManageAutodartsBoards(req, operator)) {
+    res.status(403).json({ ok: false, message: 'Only the Dartcounter host or a server admin can review board requests.' })
+    return
+  }
+
+  const parsed = reviewAutodartsBoardRequestSchema.safeParse(req.body)
+  const player = getUserById(req.params.userId)
+  if (!parsed.success || !player || player.autodartsPendingBoardUrl !== parsed.data.boardUrl) {
+    res.status(409).json({ ok: false, message: 'This board request changed or is no longer pending. Refresh requests and try again.' })
+    return
+  }
+
+  const { approve, boardUrl } = parsed.data
+  try {
+    setUserAutodartsBoard(player.id, { boardUrl: approve ? boardUrl : undefined, pendingBoardUrl: null })
+  } catch {
+    res.status(500).json({ ok: false, message: 'Could not save your decision.' })
+    return
+  }
+  if (approve && player.autodartsBoardUrl !== boardUrl) syncUserAutodartsRooms(player.id)
+  res.json({ ok: true })
 })
 
 app.post('/api/auth/autodarts-board/test', async (req, res) => {
@@ -765,7 +821,8 @@ app.post('/api/auth/autodarts-board/test', async (req, res) => {
     return
   }
   if (!user.autodartsBoardUrl) {
-    res.status(400).json({ ok: false, message: 'Save a Board Manager address first.' })
+    const message = user.autodartsPendingBoardUrl ? 'Your board address is waiting for host approval.' : 'Save a Board Manager address first.'
+    res.status(400).json({ ok: false, message })
     return
   }
   if (!autodarts.isEnabled()) {
@@ -1897,6 +1954,13 @@ function emitSnapshot(code: string) {
       statsByPlayerId: computePlayerStats(room.match),
     },
   })
+}
+
+function syncUserAutodartsRooms(userId: string): void {
+  for (const room of listLiveX01RoomsForUser(userId)) {
+    syncRoomAutodartsBinding(room.code)
+    emitSnapshot(room.code)
+  }
 }
 
 function syncRoomAutodartsBinding(roomCode: string): void {
