@@ -64,18 +64,6 @@ function randomCheckoutTarget(setNumber: number, legNumber: number): number {
   return RANDOM_CHECKOUT_TARGETS[seed % RANDOM_CHECKOUT_TARGETS.length]
 }
 
-function currentSequenceTarget(mode: PracticeMode, index: number): number {
-  if (mode === 'DOUBLES') {
-    if (index < 0 || index >= DOUBLE_TARGETS.length) return 0
-    return DOUBLE_TARGETS[index]
-  }
-  if (mode === 'TRIPLES') {
-    if (index < 0 || index >= TRIPLE_TARGETS.length) return 0
-    return TRIPLE_TARGETS[index]
-  }
-  return 0
-}
-
 function isSequenceHit(mode: PracticeMode, target: number, dart: Dart): boolean {
   if (mode === 'DOUBLES') {
     if (target === 25) return dart.segment === 25 && dart.multiplier === 2
@@ -146,17 +134,18 @@ export function applyPracticeTurn(args: {
     throw new GameRuleError('NEED_DARTS', 'Practice mode needs per-dart input')
   }
 
-  const maxTargets = settings.practiceMode === 'DOUBLES' ? DOUBLE_TARGETS.length : TRIPLE_TARGETS.length
-  let idx = Math.max(0, stateBefore.remaining - 1)
-  if (idx >= maxTargets) idx = maxTargets
-  const remainingBefore = idx >= maxTargets ? 0 : currentSequenceTarget(settings.practiceMode, idx)
+  const targets = settings.practiceMode === 'DOUBLES' ? DOUBLE_TARGETS : TRIPLE_TARGETS
+  const maxTargets = targets.length
+  let idx = stateBefore.remaining === 0 ? maxTargets : targets.indexOf(stateBefore.remaining)
+  if (idx < 0) throw new GameRuleError('INVALID_STATE', 'Invalid practice target')
+  const remainingBefore = targets[idx] ?? 0
 
   let scoreTotal = 0
   let checkoutDartIndex: number | null = null
 
   for (let i = 0; i < darts.length; i++) {
     if (idx >= maxTargets) break
-    const target = currentSequenceTarget(settings.practiceMode, idx)
+    const target = targets[idx]
     const d = darts[i]
     if (!isSequenceHit(settings.practiceMode, target, d)) continue
     scoreTotal += dartValue(d)
@@ -178,7 +167,7 @@ export function applyPracticeTurn(args: {
   }
 
   const done = idx >= maxTargets
-  const remainingAfter = done ? 0 : currentSequenceTarget(settings.practiceMode, idx)
+  const remainingAfter = targets[idx] ?? 0
 
   return {
     scoreTotal,
@@ -213,7 +202,7 @@ export function computePracticeLegSnapshot(args: {
       ? randomCheckoutTarget(setNumber, legNumber)
       : settings.practiceMode === 'X01'
         ? settings.startScore
-        : currentSequenceTarget(settings.practiceMode, 0)
+        : 1
 
   const perPlayer = new Map<PlayerId, { remaining: number; isIn: boolean; turnsTaken: number }>()
   for (const p of players) perPlayer.set(p.id, { remaining: startRemaining, isIn: true, turnsTaken: 0 })

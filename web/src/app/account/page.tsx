@@ -782,7 +782,7 @@ export default function AccountPage() {
                 placeholder="http://192.168.1.50:3180"
               />
             </label>
-            <p className="help sectionMuted">Paste the address from Autodarts Board Manager. Dartcounter connects to it when it’s your turn in X01.</p>
+            <p className="help sectionMuted">Paste the address from Autodarts Board Manager. Dartcounter uses it on your turn in matches, Practice, and Daily Checkout.</p>
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <button className="btn btnPrimary" disabled={busy || !autodartsBoardUrlInput.trim()} onClick={() => void configureLocalBoard('save')}>Save board</button>
               <button className="btn" disabled={busy || !me.autodartsBoardUrl || autodartsBoardUrlInput.trim() !== me.autodartsBoardUrl} onClick={() => void configureLocalBoard('test')}>Test connection</button>

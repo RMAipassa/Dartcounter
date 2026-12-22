@@ -17,8 +17,8 @@ export default function AutodartsGuidePage() {
       </div>
 
       <div className="card" style={{ padding: 16 }}>
-        <div style={{ fontSize: 16, marginBottom: 8 }}>3) Start an X01 match</div>
-        <div className="help">Wait for Autodarts connected on your turn. Throw your visit, remove your darts, then review and score it in Dartcounter. A partial visit becomes editable when you remove the detected darts.</div>
+        <div style={{ fontSize: 16, marginBottom: 8 }}>3) Start a game or practice session</div>
+        <div className="help">Autodarts works in X01, Around the Board, every Practice mode, and Daily Checkout. Wait for Autodarts connected on your turn. Throw your visit, remove your darts, then review and score it in Dartcounter.</div>
       </div>
     </div>
   )

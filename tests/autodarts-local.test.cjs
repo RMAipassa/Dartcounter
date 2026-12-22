@@ -12,7 +12,19 @@ const root = path.resolve(__dirname, '..')
 const { io } = createRequire(path.join(root, 'web', 'package.json'))('socket.io-client')
 
 test('captures real-board visits through an external bridge', { timeout: 15_000 }, (t) => exerciseBoard(t, 'bridge'))
-test('a player requests a board through the public URL and scores after host approval', { timeout: 15_000 }, (t) => exerciseBoard(t, 'settings'))
+test('a player links a board and uses it in matches, practice, and Daily Checkout', { timeout: 35_000 }, (t) => exerciseBoard(t, 'settings'))
+
+test('doubles practice still requires double bull after reaching it', () => {
+  const { applyPracticeTurn } = require('../dist/game/practice.js')
+  const settings = { gameType: 'PRACTICE', practiceMode: 'DOUBLES', startScore: 501, legsToWin: 1, setsEnabled: false, setsToWin: 0 }
+  const apply = (remaining, dart) => applyPracticeTurn({
+    settings, stateBefore: { remaining, isIn: true }, input: { mode: 'PER_DART', darts: [dart] },
+    legMeta: { setNumber: 1, legNumber: 1 },
+  })
+  assert.equal(apply(20, { segment: 20, multiplier: 2 }).remainingAfter, 25)
+  assert.equal(apply(25, { segment: 25, multiplier: 1 }).didCheckout, false)
+  assert.equal(apply(25, { segment: 25, multiplier: 2 }).didCheckout, true)
+})
 
 async function exerciseBoard(t, source) {
   const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-autodarts-'))
@@ -196,5 +208,70 @@ async function exerciseBoard(t, source) {
     const removed = await post(boardSettings, { boardUrl: null }, login.token)
     assert.equal(removed.user.autodartsBoardUrl, null)
     assert.equal((await disconnected).room.autodartsPending, null)
+
+    assert.equal((await post(boardSettings, { boardUrl }, login.token)).user.autodartsBoardUrl, boardUrl)
+    const practice = { gameType: 'PRACTICE', startScore: 301, legsToWin: 1, setsEnabled: false, setsToWin: 0 }
+    const cases = [
+      {
+        settings: { gameType: 'AROUND', legsToWin: 1, setsEnabled: false, setsToWin: 0, advanceByMultiplier: true },
+        hits: [[1, 2], [3, 1], [4, 1]], remaining: 5,
+      },
+      { settings: { ...practice, practiceMode: 'DOUBLES' }, hits: [[1, 2], [2, 2], [0, 0]], remaining: 3 },
+      { settings: { ...practice, practiceMode: 'TRIPLES' }, hits: [[1, 3], [2, 3], [0, 0]], remaining: 3 },
+      { settings: { ...practice, practiceMode: 'X01' }, hits: [[20, 3], [10, 2], [0, 0]], remaining: 221 },
+      { settings: { ...practice, practiceMode: 'RANDOM_CHECKOUT' }, hits: [[19, 3], [16, 3], [12, 2]], remaining: 0 },
+    ]
+
+    for (const { settings, hits, remaining } of cases) {
+      state = { running: true, throws: [] }
+      const current = await emit('room:create', { name: 'Board player', authToken: login.token, settings })
+      const active = snapshotWhere((s) => s.code === current.code && s.room.autodarts.status === 'CONNECTED')
+      if (settings.gameType === 'AROUND') await emit('lobby:startGame', { hostSecret: current.hostSecret, startingPlayerIndex: 0 })
+      assert.equal((await active).match.status, 'LIVE')
+
+      const ready = snapshotWhere((s) => s.code === current.code && s.room.autodartsPending?.ready)
+      const darts = hits.map(([segment, multiplier]) => ({ segment, multiplier }))
+      state = { running: true, throws: darts.map(({ segment, multiplier }) => ({ segmentNumber: segment, multiplier })) }
+      const { room: { autodartsPending } } = await ready
+      assert.deepEqual(autodartsPending.darts, darts)
+      assert.equal(autodartsPending.reason, remaining === 0 ? 'CHECKOUT' : 'THREE_DARTS')
+      const scored = snapshotWhere((s) => s.code === current.code && s.match.leg.turns.length === 1)
+      await emit('game:submitTurn', { darts: autodartsPending.darts })
+      assert.equal((await scored).match.leg.players[0].remaining, remaining)
+    }
+
+    async function boardUpdate(captureId, predicate) {
+      const stream = on(socket, 'dailyCheckout:autodartsUpdate', { signal: AbortSignal.timeout(4000) })
+      for await (const [update] of stream) {
+        if (update.captureId === captureId && predicate(update)) return update
+      }
+    }
+
+    const unauthenticated = await socket.timeout(3000).emitWithAck('dailyCheckout:autodartsWatch', {
+      authToken: 'invalid-session', captureId: 'daily-unauthenticated',
+    })
+    assert.equal(unauthenticated.code, 'AUTH_INVALID')
+
+    state = { running: true, throws: [] }
+    const dailyConnection = boardUpdate('day-first-visit', (update) => update.status === 'CONNECTED')
+    await emit('dailyCheckout:autodartsWatch', { authToken: login.token, captureId: 'day-first-visit' })
+    await dailyConnection
+
+    const dailyDart = boardUpdate('day-first-visit', (update) => update.type === 'DART')
+    state = { running: true, throws: [{ segmentNumber: 20, multiplier: 2 }] }
+    assert.deepEqual((await dailyDart).dart, { segment: 20, multiplier: 2 })
+
+    const dailyTakeout = boardUpdate('day-first-visit', (update) => update.type === 'TAKEOUT')
+    state = { running: true, throws: [] }
+    await dailyTakeout
+
+    const nextDailyConnection = boardUpdate('day-next-visit', (update) => update.status === 'CONNECTED')
+    await emit('dailyCheckout:autodartsWatch', { authToken: login.token, captureId: 'day-next-visit' })
+    socket.emit('dailyCheckout:autodartsStop', { captureId: 'day-first-visit' })
+    await nextDailyConnection
+    const nextDailyDart = boardUpdate('day-next-visit', (update) => update.type === 'DART')
+    state = { running: true, throws: [{ segmentNumber: 1, multiplier: 1 }] }
+    assert.deepEqual((await nextDailyDart).dart, { segment: 1, multiplier: 1 })
+    socket.emit('dailyCheckout:autodartsStop', { captureId: 'day-next-visit' })
   }
 }

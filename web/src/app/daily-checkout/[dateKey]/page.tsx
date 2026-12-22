@@ -1,9 +1,10 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { getServerUrl } from '@/lib/config'
-import type { Dart } from '@/lib/types'
+import { getSocket } from '@/lib/socket'
+import type { AutodartsRoomState, Dart } from '@/lib/types'
 import DartKeypad from '@/components/DartKeypad'
 import { ScoringHeader, ScoringMenu, ScoringMenuSection } from '@/components/ScoringScreen'
 
@@ -37,6 +38,13 @@ type Turn = {
   remainingAfter: number
 }
 
+type BoardState = Pick<AutodartsRoomState, 'status' | 'lastError'>
+type BoardUpdate = { captureId: string } & (
+  | ({ type: 'STATE' } & BoardState)
+  | { type: 'DART'; dart: Dart }
+  | { type: 'TAKEOUT' }
+)
+
 export default function DailyCheckoutGamePage() {
   const params = useParams<{ dateKey: string }>()
   const serverUrl = useMemo(() => getServerUrl(), [])
@@ -51,15 +59,94 @@ export default function DailyCheckoutGamePage() {
   const [darts, setDarts] = useState<Dart[]>(toEditorDarts([]))
   const [submitted, setSubmitted] = useState(false)
   const [revision, setRevision] = useState(0)
+  const [boardState, setBoardState] = useState<BoardState | null>(null)
+  const [boardVisit, setBoardVisit] = useState<{ count: number; ready: boolean } | null>(null)
+  const boardCaptureRef = useRef<{ darts: Dart[]; ready: boolean } | null>(null)
 
   useEffect(() => {
+    const request = new AbortController()
     setTurns([])
     setDarts(toEditorDarts([]))
     setRevision((previous) => previous + 1)
     setRemaining(null)
     setSubmitted(false)
-    void loadView(serverUrl, dateKey, setView, setRemaining, setError)
+    void loadView(serverUrl, dateKey, setView, setRemaining, setError, request.signal).catch(() => {
+      if (!request.signal.aborted) setError('Could not load daily checkout day')
+    })
+    return () => request.abort()
   }, [serverUrl, dateKey])
+
+  useEffect(() => {
+    setBoardState(null)
+    setBoardVisit(null)
+    if (view?.dateKey !== dateKey || remaining == null || remaining <= 0) return
+    const authToken = localStorage.getItem('dc_authToken')
+    if (!authToken) return
+
+    const socket = getSocket(serverUrl)
+    const captureId = crypto.getRandomValues(new Uint32Array(2)).join('-')
+    const capture: NonNullable<typeof boardCaptureRef.current> = { darts: [], ready: false }
+    boardCaptureRef.current = capture
+    const scoreBeforeVisit = remaining
+
+    function finishCapturedVisit() {
+      if (!capture.darts.length || capture.ready) return
+      capture.ready = true
+      setBoardVisit({ count: capture.darts.length, ready: true })
+    }
+
+    function onUpdate(update: BoardUpdate) {
+      if (update.captureId !== captureId || boardCaptureRef.current !== capture) return
+      if (update.type === 'STATE') {
+        setBoardState({ status: update.status, lastError: update.lastError })
+        if (update.status === 'ERROR' || update.status === 'DISCONNECTED') finishCapturedVisit()
+        return
+      }
+      if (update.type === 'TAKEOUT') {
+        finishCapturedVisit()
+        return
+      }
+      if (capture.ready) return
+
+      capture.darts.push(update.dart)
+      const applied = applyDailyVisit(scoreBeforeVisit, capture.darts)
+      capture.ready = capture.darts.length === 3 || applied.bust || applied.remainingAfter === 0
+      setDarts(toEditorDarts(capture.darts))
+      setBoardVisit({ count: capture.darts.length, ready: capture.ready })
+    }
+
+    async function watchBoard() {
+      const socketId = socket.id
+      const result = await socket.emitWithAck('dailyCheckout:autodartsWatch', { authToken, captureId })
+      if (boardCaptureRef.current !== capture || socket.id !== socketId || result?.ok) return
+      setBoardState({ status: 'ERROR', lastError: result?.message ?? 'Could not connect your Autodarts board.' })
+    }
+
+    function onDisconnect() {
+      setBoardState({ status: 'DISCONNECTED', lastError: null })
+      finishCapturedVisit()
+    }
+
+    socket.on('dailyCheckout:autodartsUpdate', onUpdate)
+    socket.on('connect', watchBoard)
+    socket.on('disconnect', onDisconnect)
+    if (socket.connected) void watchBoard()
+
+    return () => {
+      boardCaptureRef.current = null
+      socket.off('dailyCheckout:autodartsUpdate', onUpdate)
+      socket.off('connect', watchBoard)
+      socket.off('disconnect', onDisconnect)
+      if (socket.connected) socket.emit('dailyCheckout:autodartsStop', { captureId })
+    }
+  }, [dateKey, remaining, revision, serverUrl, view?.dateKey])
+
+  function editDarts(edited: Dart[]) {
+    // Once the player starts editing, later camera detections cannot overwrite the visit.
+    if (boardCaptureRef.current) boardCaptureRef.current.ready = true
+    setBoardVisit(null)
+    setDarts(edited)
+  }
 
   async function refresh() {
     await loadView(serverUrl, dateKey, setView, () => {}, setError)
@@ -67,6 +154,7 @@ export default function DailyCheckoutGamePage() {
 
   async function addTurn() {
     if (remaining == null || remaining <= 0) return
+    boardCaptureRef.current = null
     setError(null)
 
     const entered = darts.reduce((sum, d) => sum + dartPoints(d), 0)
@@ -135,6 +223,7 @@ export default function DailyCheckoutGamePage() {
 
   function resetRun() {
     if (!view) return
+    boardCaptureRef.current = null
     setTurns([])
     setRemaining(view.target)
     setDarts(toEditorDarts([]))
@@ -160,7 +249,12 @@ export default function DailyCheckoutGamePage() {
         {remaining !== 0 ? <fieldset className="card turnEntry" disabled={busy || remaining == null || !view}>
           <legend className="srOnly">Enter visit</legend>
           <div className="entryDisplay"><span className="entryTitle">Enter visit</span><output className="entryScore">{darts.reduce((sum, dart) => sum + dartPoints(dart), 0)}</output></div>
-          <DartKeypad darts={darts} onChange={setDarts} revision={revision} />
+          {boardState ? <div className="entryNote" role="status">
+            {boardState.status === 'CONNECTED'
+              ? boardVisit?.ready ? 'Review captured visit' : boardVisit ? `Autodarts: ${boardVisit.count} of 3 darts captured` : 'Autodarts connected'
+              : boardState.lastError ?? (boardState.status === 'CONNECTING' ? 'Connecting to Autodarts…' : 'Autodarts disconnected')}
+          </div> : null}
+          <DartKeypad darts={darts} onChange={editDarts} revision={revision} />
           <button className="btn btnPrimary entrySubmit" onClick={() => void addTurn()}>Submit visit</button>
         </fieldset> : null}
       </div>
@@ -305,12 +399,15 @@ async function loadView(
   setView: (v: DailyView | null) => void,
   setRemaining: (v: number | null) => void,
   setError: (v: string | null) => void,
+  signal?: AbortSignal,
 ) {
   const token = typeof window !== 'undefined' ? localStorage.getItem('dc_authToken') : null
   const res = await fetch(`${serverUrl}/api/daily-checkout?dateKey=${encodeURIComponent(dateKey)}`, {
     headers: token ? { authorization: `Bearer ${token}` } : undefined,
+    signal,
   })
   const data = await res.json().catch(() => null)
+  if (signal?.aborted) return
   if (!res.ok || !data?.ok) {
     setView(null)
     setRemaining(null)

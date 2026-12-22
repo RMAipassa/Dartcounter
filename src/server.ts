@@ -71,10 +71,8 @@ import { GameRuleError } from './game/errors'
 import type { AroundSettings, Dart, GameSettings, PracticeSettings, TurnInput, TurnRecord, X01Settings } from './game/types'
 import { computeAroundLegSnapshot, validateAroundSettings } from './game/around'
 import { applyPracticeTurn, computePracticeLegSnapshot, validatePracticeSettings } from './game/practice'
-import { AutodartsService } from './integrations/autodarts'
+import { AutodartsService, type AutodartsDartEvent, type AutodartsRoomState, type AutodartsRuntimeMode } from './integrations/autodarts'
 import { testLocalBoard } from './integrations/autodarts-local'
-import type { AutodartsDartEvent } from './integrations/autodarts'
-import type { AutodartsRuntimeMode } from './integrations/autodarts'
 import { applyX01Turn, computeMatchSnapshot, totalTurnsInMatch, validateX01Settings } from './game/x01'
 import { computePlayerStats } from './game/stats'
 import {
@@ -87,7 +85,7 @@ import {
   getClient,
   getRoom,
   isRoomEmpty,
-  listLiveX01RoomsForUser,
+  listLiveRoomsForUser,
   listPublicRooms,
   listMyOpenMatches,
   persistRoom,
@@ -816,7 +814,7 @@ app.post('/api/auth/autodarts-board', (req, res) => {
     return
   }
 
-  if (user.autodartsBoardUrl !== updated.autodartsBoardUrl) syncUserAutodartsRooms(user.id)
+  if (user.autodartsBoardUrl !== updated.autodartsBoardUrl) syncUserAutodartsBindings(user.id)
   if (updated.autodartsPendingBoardUrl) {
     res.status(202).json({ ok: true, user: updated, message: 'Board request sent. The Dartcounter host needs to approve it under Account → Boards.' })
     return
@@ -863,7 +861,7 @@ app.post('/api/auth/autodarts-board/requests/:userId', (req, res) => {
     res.status(500).json({ ok: false, message: 'Could not save your decision.' })
     return
   }
-  if (approve && player.autodartsBoardUrl !== boardUrl) syncUserAutodartsRooms(player.id)
+  if (approve && player.autodartsBoardUrl !== boardUrl) syncUserAutodartsBindings(player.id)
   res.json({ ok: true })
 })
 
@@ -1564,6 +1562,16 @@ const autodartsMockDartSchema = z.object({
   multiplier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
 })
 
+const dailyBoardCaptureSchema = z.object({ captureId: z.string().min(1).max(64) })
+const watchDailyBoardSchema = dailyBoardCaptureSchema.extend({ authToken: z.string().min(1).max(256) })
+const dailyBoardScopePrefix = 'daily-checkout:'
+
+type DailyBoardCapture = { captureId: string; userId: string }
+type DailyBoardUpdate =
+  | { type: 'STATE'; status: AutodartsRoomState['status']; lastError: string | null }
+  | { type: 'DART'; dart: Dart }
+  | { type: 'TAKEOUT' }
+
 const socialIdentifySchema = z.any()
 const challengeFriendSchema = z.any()
 const challengeRespondSchema = z.any()
@@ -2009,11 +2017,42 @@ function emitSnapshot(code: string) {
   })
 }
 
-function syncUserAutodartsRooms(userId: string): void {
-  for (const room of listLiveX01RoomsForUser(userId)) {
+function syncUserAutodartsBindings(userId: string): void {
+  for (const room of listLiveRoomsForUser(userId)) {
     syncRoomAutodartsBinding(room.code)
     emitSnapshot(room.code)
   }
+
+  for (const socket of io.sockets.sockets.values()) {
+    const capture = socket.data.dailyBoardCapture as DailyBoardCapture | undefined
+    if (capture?.userId !== userId) continue
+    const board = getPersonalAutodartsBoard(userId)
+    const scope = `${dailyBoardScopePrefix}${socket.id}`
+    if (!board) autodarts.unbindRoom(scope)
+    else if (!autodarts.isBoundToBoard(scope, board.deviceId, board.localBoardUrl)) {
+      bindPersonalAutodartsBoard(scope, userId, board)
+    }
+  }
+}
+
+function getPersonalAutodartsBoard(userId: string) {
+  const user = getUserById(userId)
+  const localBoardUrl = user?.autodartsBoardUrl ?? undefined
+  const deviceId = localBoardUrl ? 'local-board' : user?.autodartsDeviceId?.trim()
+  return deviceId ? { deviceId, localBoardUrl } : null
+}
+
+function bindPersonalAutodartsBoard(roomCode: string, userId: string, board: { deviceId: string; localBoardUrl?: string }): void {
+  const creds = board.localBoardUrl ? undefined : getUserAutodartsCredentials(userId) ?? undefined
+  autodarts.bindRoom({ roomCode, ...board, runtimeMode: 'REAL', realAuth: creds })
+}
+
+function emitDailyBoardUpdate(scope: string, update: DailyBoardUpdate): boolean {
+  if (!scope.startsWith(dailyBoardScopePrefix)) return false
+  const socket = io.sockets.sockets.get(scope.slice(dailyBoardScopePrefix.length))
+  const capture = socket?.data.dailyBoardCapture as DailyBoardCapture | undefined
+  if (capture) socket?.emit('dailyCheckout:autodartsUpdate', { captureId: capture.captureId, ...update })
+  return true
 }
 
 function syncRoomAutodartsBinding(roomCode: string): void {
@@ -2025,12 +2064,6 @@ function syncRoomAutodartsBinding(roomCode: string): void {
   }
 
   if (room.match.status !== 'LIVE') {
-    room.autodartsBoundUserId = null
-    autodarts.unbindRoom(roomCode)
-    return
-  }
-
-  if (room.match.settings.gameType !== 'X01') {
     room.autodartsBoundUserId = null
     autodarts.unbindRoom(roomCode)
     return
@@ -2052,36 +2085,20 @@ function syncRoomAutodartsBinding(roomCode: string): void {
   }
 
   const userId = room.playerUserIdByPlayerId[currentPlayerId]
-  const user = userId ? getUserById(userId) : null
-  const localBoardUrl = user?.autodartsBoardUrl ?? undefined
-  const deviceId = localBoardUrl ? 'local-board' : user?.autodartsDeviceId?.trim()
+  const board = userId ? getPersonalAutodartsBoard(userId) : null
 
-  if (!userId || !deviceId) {
+  if (!userId || !board) {
     room.autodartsBoundUserId = null
     autodarts.unbindRoom(roomCode)
     return
   }
 
-  if (room.autodartsBoundUserId === userId && autodarts.isBoundToBoard(roomCode, deviceId, localBoardUrl)) {
+  if (room.autodartsBoundUserId === userId && autodarts.isBoundToBoard(roomCode, board.deviceId, board.localBoardUrl)) {
     return
   }
 
-  const creds = localBoardUrl ? undefined : getUserAutodartsCredentials(userId)
   room.autodartsBoundUserId = userId
-  autodarts.bindRoom({
-    roomCode,
-    deviceId,
-    localBoardUrl,
-    runtimeMode: 'REAL',
-    mockMode: 'MANUAL',
-    realAuth: {
-      token: creds?.token,
-      email: creds?.email,
-      password: creds?.password,
-      apiBase: creds?.apiBase,
-      wsBase: creds?.wsBase,
-    },
-  })
+  bindPersonalAutodartsBoard(roomCode, userId, board)
 }
 
 function submitTurnForCurrentPlayer(args: {
@@ -2226,8 +2243,6 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
   const room = getRoom(event.roomCode)
   if (room.match.status !== 'LIVE') return { accepted: false, bufferedDarts: [], playerId: null, ready: false, reason: null }
   if (room.match.players.length < 1) return { accepted: false, bufferedDarts: [], playerId: null, ready: false, reason: null }
-  if (room.match.settings.gameType !== 'X01') return { accepted: false, bufferedDarts: [], playerId: null, ready: false, reason: null }
-
   const snap = computeMatchSnapshotForRoom(room.match)
   const currentIdx = snap.leg.currentPlayerIndex
   if (currentIdx < 0) return { accepted: false, bufferedDarts: [], playerId: null, ready: false, reason: null }
@@ -2308,9 +2323,10 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
 }
 
 autodarts.on('state', ({ roomCode }: { roomCode: string }) => {
+  const state = autodarts.getRoomState(roomCode)
+  if (emitDailyBoardUpdate(roomCode, { type: 'STATE', status: state.status, lastError: state.lastError })) return
   try {
     getRoom(roomCode)
-    const state = autodarts.getRoomState(roomCode)
     if (state.status !== 'CONNECTED') {
       autodartsPendingTurnByRoomCode.delete(roomCode)
     }
@@ -2322,6 +2338,7 @@ autodarts.on('state', ({ roomCode }: { roomCode: string }) => {
 })
 
 autodarts.on('takeout', ({ roomCode }: { roomCode: string }) => {
+  if (emitDailyBoardUpdate(roomCode, { type: 'TAKEOUT' })) return
   const pending = autodartsPendingTurnByRoomCode.get(roomCode)
   if (!pending || pending.ready) return
 
@@ -2331,6 +2348,7 @@ autodarts.on('takeout', ({ roomCode }: { roomCode: string }) => {
 })
 
 autodarts.on('dart', (event: AutodartsDartEvent) => {
+  if (emitDailyBoardUpdate(event.roomCode, { type: 'DART', dart: event.dart })) return
   try {
     getRoom(event.roomCode)
 
@@ -2446,6 +2464,13 @@ function toTurnInput(args: { settings: GameSettings; total?: number; darts?: Dar
 }
 
 io.on('connection', (socket) => {
+  const dailyBoardScope = `${dailyBoardScopePrefix}${socket.id}`
+
+  function stopDailyBoard() {
+    delete socket.data.dailyBoardCapture
+    autodarts.unbindRoom(dailyBoardScope)
+  }
+
   function setSocketUser(userId?: string) {
     const prev = (socket.data as any).userId as string | undefined
     if (prev && prev !== userId) removeOnlineSocket(prev, socket.id)
@@ -2532,6 +2557,7 @@ io.on('connection', (socket) => {
   }
 
   function leaveCurrentRoomIfAny(nextCode?: string) {
+    stopDailyBoard()
     const existing = (socket.data as any).roomCode as string | undefined
     if (!existing) return
     if (nextCode && existing === nextCode) return
@@ -2563,6 +2589,35 @@ io.on('connection', (socket) => {
       throw err
     }
   }
+
+  socket.on('dailyCheckout:autodartsWatch', (raw, cb) => {
+    try {
+      const { authToken, captureId } = watchDailyBoardSchema.parse(raw)
+      const auth = resolveAuthIdentity(authToken)
+      if (!auth) throw new GameRuleError('AUTH_REQUIRED', 'Sign in to use your Autodarts board.')
+
+      const board = autodarts.isEnabled() ? getPersonalAutodartsBoard(auth.userId) : null
+      if (!board) {
+        stopDailyBoard()
+        cb?.({ ok: true })
+        return
+      }
+
+      leaveCurrentRoomIfAny()
+      socket.data.dailyBoardCapture = { captureId, userId: auth.userId } satisfies DailyBoardCapture
+      bindPersonalAutodartsBoard(dailyBoardScope, auth.userId, board)
+      cb?.({ ok: true })
+    } catch (error) {
+      const problem = error instanceof GameRuleError ? error : new GameRuleError('BAD_REQUEST', 'Could not connect your Autodarts board.')
+      cb?.({ ok: false, code: problem.code, message: problem.message })
+    }
+  })
+
+  socket.on('dailyCheckout:autodartsStop', (raw) => {
+    const capture = socket.data.dailyBoardCapture as DailyBoardCapture | undefined
+    const parsed = dailyBoardCaptureSchema.safeParse(raw)
+    if (parsed.success && parsed.data.captureId === capture?.captureId) stopDailyBoard()
+  })
 
   socket.on('social:identify', (raw, cb) => {
     try {
@@ -2892,6 +2947,7 @@ io.on('connection', (socket) => {
       }
 
       persistRoom(room)
+      if (settings.gameType === 'PRACTICE') syncRoomAutodartsBinding(room.code)
       cb?.({ ok: true, code: room.code, hostSecret: room.hostSecret, role: responseRole, playerId: responsePlayerId })
       emitSnapshot(room.code)
     } catch (err) {
@@ -3454,6 +3510,7 @@ io.on('connection', (socket) => {
       autodartsPendingTurnByRoomCode.delete(code)
 
       cb?.({ ok: true })
+      syncRoomAutodartsBinding(code)
       emitSnapshot(code)
     } catch (err) {
       const e = err instanceof GameRuleError ? err : new GameRuleError('BAD_REQUEST', 'Invalid request')
@@ -3462,6 +3519,7 @@ io.on('connection', (socket) => {
   })
 
   socket.on('disconnect', () => {
+    stopDailyBoard()
     const userId = (socket.data as any).userId as string | undefined
     if (userId) removeOnlineSocket(userId, socket.id)
     const code = (socket.data as any).roomCode as string | undefined

@@ -100,11 +100,11 @@ Practice rooms are temporary. Saves preserve submitted turns; a visit that was s
 
 Run `npm run test:recovery` after installing the server and web dependencies to test recovery against an isolated server.
 
-## Play X01 with a physical Autodarts board
+## Play with a physical Autodarts board
 
 1. In [Autodarts Desktop or Board Manager](https://docs.autodarts.com/getting-started/detection/autodarts-desktop), calibrate your cameras and start detection. To find the address, sign in at [play.autodarts.com](https://play.autodarts.com) and open **Profile → Devices → Board Manager** (the grid icon on your running board). Copy the address from the Board Manager tab, including the port. If both apps run on the same machine, you can use `http://127.0.0.1:3180`.
 2. Sign in to Dartcounter and open **Account → Boards** (`/account#boards`). Paste the **Board Manager address** and click **Save board**. From the public URL, a regular account submits a request. The Dartcounter host can approve it under **Account → Boards → Board requests** by opening Dartcounter on the server via `localhost` (e.g. `http://localhost:7777/account#boards` with the Windows production launcher) or signing in as a server admin. On the player's account, click **Check approval**, then **Test connection**. If you're saving your own address from `localhost` or as a server admin, you can test it immediately. Dartcounter must be able to reach the address.
-3. Start an X01 match as the signed-in player. Once the game shows **Autodarts connected**, throw your visit. Remove your darts, review or correct the captured visit, then click **Score** before throwing the next visit. If the board misses a dart entirely, removing the detected darts opens the partial visit for editing. Use one live Dartcounter match per physical board and leave any Autodarts match closed while testing.
+3. Start X01, Around the Board, any Practice mode (Random Checkout, Doubles, Trebles, or X01), or a Daily Checkout date as the signed-in player. Once the game shows **Autodarts connected**, throw your visit. Remove your darts, review or correct the captured visit, then click **Score** (or **Submit visit** in Daily Checkout) before throwing the next visit. Use one live Dartcounter session per physical board.
 
 The board address is saved with your Dartcounter account. This setup runs in Dartcounter and needs no environment settings, separate bridge, pairing key or Autodarts credentials.
 
@@ -150,7 +150,7 @@ These settings are for external bridges and mock testing. If you have an existin
   - `POST /api/session/inject` -> injects a dart for a session
 - In `REAL` mode, binding is per-user (account-scoped):
   - each authenticated user saves `autodartsDeviceId` via `POST /api/auth/autodarts`
-  - during live play, the server auto-binds the current player's saved board
+  - during live play, the server auto-binds the current player's saved board. Daily Checkout uses the signed-in player's board and reconnects for each visit.
 
 Default script behavior:
 - `run-dev.cmd`: REAL mode enabled, mock binding/darts allowed.
