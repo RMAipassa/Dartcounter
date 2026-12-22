@@ -69,8 +69,9 @@ const x01 = { gameType: 'X01', startScore: 301, legsToWin: 2, setsEnabled: false
 const around = { gameType: 'AROUND', legsToWin: 2, setsEnabled: false, setsToWin: 0, advanceByMultiplier: false }
 const practice = { gameType: 'PRACTICE', practiceMode: 'X01', startScore: 301, legsToWin: 1, setsEnabled: false, setsToWin: 0 }
 
-test('a deployed recovery grant is temporary, account-specific, and used only once', { timeout: 40_000 }, async () => {
+test('deployed recovery grants are account-specific, one-use, and revocable', { timeout: 60_000 }, async () => {
   const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-admin-recovery-'))
+  const approvalPath = path.join(cwd, 'admin-recovery.json')
   let server
   try {
     server = await startServer(cwd)
@@ -103,17 +104,18 @@ test('a deployed recovery grant is temporary, account-specific, and used only on
     assert.equal(requested.isAdmin, false)
     assert.match(requested.request.code, /^[A-Za-z0-9_-]{32}$/)
     assert.equal((await recovery(owner.token, 'POST')).request.code, requested.request.code)
-    const otherRequest = await recovery(other.token, 'POST', { requestCode: requested.request.code })
+    const otherRequest = await recovery(other.token, 'POST', { requestCode: requested.request.code, permanent: true })
     assert.equal(otherRequest.isAdmin, false)
     assert.notEqual(otherRequest.request.code, requested.request.code)
 
     await stopServer(server)
-    await writeFile(path.join(cwd, 'admin-recovery.json'), JSON.stringify({ requestCode: requested.request.code }))
+    await writeFile(approvalPath, JSON.stringify({ requestCode: requested.request.code }))
     server = await startServer(cwd)
 
     const approved = await recovery(owner.token)
     assert.equal(approved.isAdmin, true)
     assert.equal(approved.request, null)
+    assert.equal(approved.permanentAdmin, false)
     assert.ok(approved.adminUntil > Date.now())
     assert.equal((await recovery(other.token)).isAdmin, false)
     const boards = await fetch(`${server.url}/api/auth/autodarts-board/requests`, {
@@ -128,7 +130,27 @@ test('a deployed recovery grant is temporary, account-specific, and used only on
     await writeFile(authFile, JSON.stringify(store))
     server = await startServer(cwd)
 
-    assert.deepEqual(await recovery(owner.token), { ok: true, isAdmin: false, request: null, adminUntil: null })
+    const noAccess = { ok: true, isAdmin: false, request: null, adminUntil: null, permanentAdmin: false }
+    assert.deepEqual(await recovery(owner.token), noAccess)
+
+    const permanentRequest = await recovery(owner.token, 'POST')
+    await stopServer(server)
+    await writeFile(approvalPath, JSON.stringify({ requestCode: permanentRequest.request.code, permanent: true }))
+    server = await startServer(cwd)
+
+    const permanentAccess = { ...noAccess, isAdmin: true, permanentAdmin: true }
+    assert.deepEqual(await recovery(owner.token), permanentAccess)
+    assert.equal((await recovery(other.token)).isAdmin, false)
+
+    await stopServer(server)
+    await rm(approvalPath)
+    server = await startServer(cwd)
+    assert.deepEqual(await recovery(owner.token), permanentAccess)
+
+    await stopServer(server)
+    await writeFile(approvalPath, JSON.stringify({ revokeUserId: owner.user.id }))
+    server = await startServer(cwd)
+    assert.deepEqual(await recovery(owner.token), noAccess)
   } finally {
     await stopServer(server)
     await rm(cwd, { recursive: true, force: true })

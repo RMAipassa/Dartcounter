@@ -28,6 +28,7 @@ import {
   registerUser,
   requestAdminRecovery,
   respondToFriendRequest,
+  revokeRecoveredAdmin,
   revokeSession,
   sendFriendRequest,
   setUserAutodartsBoard,
@@ -128,7 +129,8 @@ function isAdminUser(user: { id: string; email?: string | null } | null | undefi
   if (adminUserIds.has(user.id.toLowerCase())) return true
   const email = (user.email ?? '').toLowerCase()
   if (email && adminEmails.has(email)) return true
-  return getAdminRecovery(user.id).adminUntil !== null
+  const recovery = getAdminRecovery(user.id)
+  return recovery.permanentAdmin || recovery.adminUntil !== null
 }
 
 function applyDeployedAdminRecovery(): void {
@@ -136,10 +138,18 @@ function applyDeployedAdminRecovery(): void {
   if (!fs.existsSync(approvalPath)) return
 
   try {
-    const schema = z.object({ requestCode: z.string().regex(/^[A-Za-z0-9_-]{32}$/) })
-    const { requestCode } = schema.parse(JSON.parse(fs.readFileSync(approvalPath, 'utf8')))
+    const schema = z.union([
+      z.strictObject({ requestCode: z.string().regex(/^[A-Za-z0-9_-]{32}$/), permanent: z.boolean().optional() }),
+      z.strictObject({ revokeUserId: z.string().regex(/^[A-Za-z0-9_-]{16}$/) }),
+    ])
+    const command = schema.parse(JSON.parse(fs.readFileSync(approvalPath, 'utf8')))
     // This file is supplied by the deployment, never by an HTTP request.
-    if (approveAdminRecovery(requestCode)) console.log('[auth] Granted temporary administrator access from deployment approval.')
+    if ('revokeUserId' in command) {
+      if (revokeRecoveredAdmin(command.revokeUserId)) console.log('[auth] Revoked recovered administrator access.')
+    } else if (approveAdminRecovery(command.requestCode, command.permanent)) {
+      const duration = command.permanent ? 'permanent' : 'temporary'
+      console.log(`[auth] Granted ${duration} administrator access from deployment approval.`)
+    }
   } catch {
     console.warn('[auth] Could not apply admin-recovery.json.')
   }

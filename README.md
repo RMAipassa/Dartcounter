@@ -64,7 +64,9 @@ If you control the deployed repository but cannot reach the server machine, sign
 { "requestCode": "<code from the live Dartcounter account>" }
 ```
 
-Commit this on the branch that the deployment tracks. On restart, Dartcounter grants 24 hours of admin access to the account that created the matching request on that installation. Requests expire after 24 hours and can be used once. Click **Check access** on the live site after the update, then remove `admin-recovery.json` from the repository. Permanent admin access still uses `ADMIN_USER_IDS` or `ADMIN_EMAILS` on the deployment.
+Commit this on the branch that the deployment tracks. On restart, Dartcounter grants 24 hours of admin access to the account that created the matching request on that installation. Add `"permanent": true` alongside `requestCode` for access without an expiry. Requests expire after 24 hours and can be used once. Click **Check access** on the live site after the update, then remove `admin-recovery.json` from the repository.
+
+To revoke access granted through recovery, deploy `admin-recovery.json` containing only `{ "revokeUserId": "<Dartcounter account ID>" }`, then remove the file after the deployment applies it. Admin access configured through `ADMIN_USER_IDS` or `ADMIN_EMAILS` is managed separately.
 
 When using the separate web dev server on port 3000, set `NEXT_PUBLIC_SERVER_URL=http://localhost:3001` in `web/.env.local`. Without this setting the client uses the page's origin. See `web/.env.example`.
 

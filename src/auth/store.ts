@@ -18,6 +18,7 @@ type UserRecord = {
   autodartsWsBase?: string | null
   adminRecoveryRequest?: { code: string; expiresAt: number } | null
   recoveredAdminUntil?: number | null
+  recoveredAdminPermanent?: boolean
   createdAt: number
 }
 
@@ -166,6 +167,7 @@ export function getAdminRecovery(userId: string) {
   return {
     request: request && request.expiresAt > now ? request : null,
     adminUntil: adminUntil && adminUntil > now ? adminUntil : null,
+    permanentAdmin: user?.recoveredAdminPermanent === true,
   }
 }
 
@@ -173,7 +175,7 @@ export function requestAdminRecovery(userId: string) {
   const user = db.users.find((u) => u.id === userId)
   if (!user) throw new Error('USER_NOT_FOUND')
   const current = getAdminRecovery(userId)
-  if (current.request || current.adminUntil) return current
+  if (current.request || current.adminUntil || current.permanentAdmin) return current
 
   const previous = user.adminRecoveryRequest
   user.adminRecoveryRequest = { code: randomId(24), expiresAt: Date.now() + ADMIN_RECOVERY_TTL_MS }
@@ -186,21 +188,38 @@ export function requestAdminRecovery(userId: string) {
   return getAdminRecovery(userId)
 }
 
-export function approveAdminRecovery(code: string): boolean {
+export function approveAdminRecovery(code: string, permanent = false): boolean {
   const now = Date.now()
   const user = db.users.find((u) => u.adminRecoveryRequest?.code === code && u.adminRecoveryRequest.expiresAt > now)
   if (!user) return false
 
-  const previous = { adminRecoveryRequest: user.adminRecoveryRequest, recoveredAdminUntil: user.recoveredAdminUntil }
+  saveRecoveredAdmin(user, permanent, permanent ? null : now + ADMIN_RECOVERY_TTL_MS)
+  return true
+}
+
+export function revokeRecoveredAdmin(userId: string): boolean {
+  const user = db.users.find((u) => u.id === userId)
+  if (!user || (!user.recoveredAdminPermanent && !user.recoveredAdminUntil)) return false
+
+  saveRecoveredAdmin(user, false, null)
+  return true
+}
+
+function saveRecoveredAdmin(user: UserRecord, permanent: boolean, adminUntil: number | null): void {
+  const previous = {
+    adminRecoveryRequest: user.adminRecoveryRequest,
+    recoveredAdminUntil: user.recoveredAdminUntil,
+    recoveredAdminPermanent: user.recoveredAdminPermanent,
+  }
   user.adminRecoveryRequest = null
-  user.recoveredAdminUntil = now + ADMIN_RECOVERY_TTL_MS
+  user.recoveredAdminUntil = adminUntil
+  user.recoveredAdminPermanent = permanent
   try {
     persistDb()
   } catch (error) {
     Object.assign(user, previous)
     throw error
   }
-  return true
 }
 
 export function listFriendState(userId: string): FriendState {

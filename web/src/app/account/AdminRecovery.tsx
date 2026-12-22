@@ -6,6 +6,7 @@ type RecoveryStatus = {
   isAdmin: boolean
   request: { code: string; expiresAt: number } | null
   adminUntil: number | null
+  permanentAdmin: boolean
 }
 
 export default function AdminRecovery({ serverUrl }: { serverUrl: string }) {
@@ -44,10 +45,10 @@ export default function AdminRecovery({ serverUrl }: { serverUrl: string }) {
           <p className="help" role="status">
             {status.adminUntil
               ? `Temporary admin access is active until ${new Date(status.adminUntil).toLocaleString()}.`
-              : 'Your account already has admin access.'}
+              : status.permanentAdmin ? 'Permanent admin access is active.' : 'Your account already has admin access.'}
           </p>
         ) : (
-          <p className="help">If you control this Dartcounter deployment, you can request temporary admin access and approve it through a deployment update.</p>
+          <p className="help">If you control this Dartcounter deployment, you can request admin access and approve it through a deployment update.</p>
         )}
         {status?.request && !status.isAdmin ? (
           <div className="col">
