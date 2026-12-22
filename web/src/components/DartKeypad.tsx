@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import type { Dart } from '@/lib/types'
+import type { DartSlot } from '@/lib/dart-entry'
 
 function dartLabel(dart: Dart) {
   if (!dart.multiplier) return 'Miss'
@@ -10,8 +11,8 @@ function dartLabel(dart: Dart) {
 }
 
 export default function DartKeypad({ darts, onDartChange, revision }: {
-  darts: Dart[]
-  onDartChange: (index: number, dart: Dart) => void
+  darts: DartSlot[]
+  onDartChange: (index: number, dart: DartSlot) => void
   revision: number
 }) {
   const [multiplier, setMultiplier] = useState<1 | 2 | 3>(1)
@@ -34,7 +35,7 @@ export default function DartKeypad({ darts, onDartChange, revision }: {
   return (
     <div className="dartKeypad">
       <div className="dartSlots" role="group" aria-label="Select a dart to edit">
-        {darts.map((dart, index) => <button key={index} type="button" className="btn" aria-pressed={cursor === index} onClick={() => setCursor(index)}>Dart {index + 1}: {dartLabel(dart)}</button>)}
+        {darts.map((dart, index) => <button key={index} type="button" className="btn" aria-pressed={cursor === index} onClick={() => setCursor(index)}>Dart {index + 1}: {dart ? dartLabel(dart) : '–'}</button>)}
       </div>
       <div className="multTabs" role="group" aria-label="Dart multiplier">
         {([[1, 'Single'], [2, 'Double'], [3, 'Treble']] as const).map(([value, label]) => (
@@ -52,7 +53,7 @@ export default function DartKeypad({ darts, onDartChange, revision }: {
         <button className="btn" type="button" disabled={full} onClick={() => record({ segment: 0, multiplier: 0 })}>Miss</button>
         <button className="btn" type="button" disabled={cursor === 0} onClick={() => {
           const previous = cursor - 1
-          onDartChange(previous, { segment: 0, multiplier: 0 })
+          onDartChange(previous, null)
           setCursor(previous)
         }}>Undo dart</button>
       </div>

@@ -7,8 +7,9 @@ import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { rememberActiveMatch, subscribeToRoom } from '@/lib/room-session'
 import type { AutodartsPendingTurn, Dart, MatchSnapshot, Player, PlayerStats, RoomSnapshot } from '@/lib/types'
-import { suggestCheckout, type OutRule } from '@/lib/checkout'
-import { reviewedVisit, toEditorDarts } from '@/lib/dart-entry'
+import { checkoutHint, suggestCheckout, type OutRule } from '@/lib/checkout'
+import { toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
+import { applyMatchTurn } from '../../../../../../src/game/turn'
 import DartKeypad from '@/components/DartKeypad'
 import { ScoringHeader, ScoringMenu, ScoringMenuContext, ScoringMenuSection } from '@/components/ScoringScreen'
 import Icon from '@/components/Icon'
@@ -32,7 +33,7 @@ export default function GamePage() {
   const [entryMode, setEntryMode] = useState<'TOTAL' | 'PER_DART'>('TOTAL')
   const [darts, setDarts] = useState(() => toEditorDarts([]))
   const dartsRef = useRef(darts)
-  const updateDarts = useCallback((draft: Dart[]) => {
+  const updateDarts = useCallback((draft: DartSlot[]) => {
     dartsRef.current = draft
     setDarts(draft)
   }, [])
@@ -261,8 +262,23 @@ export default function GamePage() {
 
   const currentLegPlayer = currentPlayer ? leg?.players?.find((p) => p.playerId === currentPlayer.id) : null
   const perDartOnly = autodarts?.status === 'CONNECTED' || isAround || practicePerDartOnly || Boolean(isX01 && settings.doubleIn && currentLegPlayer && !currentLegPlayer.isIn)
-  const outRule: OutRule = isX01 ? (settings.doubleOut ? 'DOUBLE' : settings.masterOut ? 'MASTER' : 'ANY') : 'ANY'
-  const checkoutMax = outRule === 'MASTER' ? 180 : 170
+  const outRule: OutRule | null = isX01 ? (settings.doubleOut ? 'DOUBLE' : settings.masterOut ? 'MASTER' : 'ANY')
+    : isPractice && (settings.practiceMode === 'X01' || settings.practiceMode === 'RANDOM_CHECKOUT') ? 'DOUBLE' : null
+  const checkoutMax = outRule === 'DOUBLE' ? 170 : 180
+  const enteredDarts = visitDarts(darts, pendingCapture?.darts.length)
+  const preview = canEditNow && (perDartOnly || entryMode === 'PER_DART') && enteredDarts.length > 0 &&
+      currentLegPlayer && settings && leg
+    ? {
+        ...applyMatchTurn({
+          settings,
+          remainingBefore: currentLegPlayer.remaining,
+          isInBefore: currentLegPlayer.isIn,
+          input: { mode: 'PER_DART', darts: enteredDarts },
+          legMeta: { setNumber: leg.setNumber, legNumber: leg.legNumber },
+        }),
+        dartsLeft: 3 - enteredDarts.length,
+      }
+    : null
   const settingsSummary = settings
     ? settings.gameType === 'X01'
       ? `${settings.doubleIn ? 'Double in · ' : ''}${settings.doubleOut ? 'Double out' : settings.masterOut ? 'Master out' : 'Straight out'}`
@@ -278,7 +294,7 @@ export default function GamePage() {
   }, [perDartOnly])
 
   useEffect(() => {
-    if (!voiceCalloutsEnabled || !match || !currentPlayer || !currentLegPlayer) return
+    if (!voiceCalloutsEnabled || !match || !currentPlayer || !currentLegPlayer || !outRule) return
     if (match.status !== 'LIVE') return
     if (!currentLegPlayer.isIn) return
     const remaining = currentLegPlayer.remaining
@@ -340,9 +356,9 @@ export default function GamePage() {
       }
       if (capture) {
         payload.autodarts = { captureId: capture.id, onTakeout: Boolean(takeoutCaptureId) }
-        payload.darts = reviewedVisit(override?.darts ?? dartsRef.current, capture.darts.length)
+        payload.darts = visitDarts(override?.darts ? toEditorDarts(override.darts) : dartsRef.current, capture.darts.length)
       } else if (mode === 'PER_DART') {
-        payload.darts = override?.darts ?? dartsRef.current
+        payload.darts = visitDarts(override?.darts ? toEditorDarts(override.darts) : dartsRef.current, 3)
       } else {
         payload.total = override?.total ?? Number(totalText || '0')
         if (!Number.isInteger(payload.total) || payload.total < 0 || payload.total > 180) throw new Error('Enter a score from 0 to 180.')
@@ -532,14 +548,13 @@ export default function GamePage() {
       const checkIntent = parseVoiceCheckIntent(transcript)
       const parsed = parseVoiceTurn(transcript)
       if (parsed) {
-        const parsedDarts = toEditorDarts(parsed)
         setEntryMode('PER_DART')
-        updateDarts(parsedDarts)
-        voicePendingSubmitRef.current = { mode: 'PER_DART', darts: parsedDarts }
+        updateDarts(toEditorDarts(parsed))
+        voicePendingSubmitRef.current = { mode: 'PER_DART', darts: parsed }
         setToast(`Voice captured: ${parsed.map((d: Dart) => dartToLabel(d)).join(', ')}`)
         setTimeout(() => setToast(null), 1800)
         if (shouldSubmit) {
-          void submitTurn({ mode: 'PER_DART', darts: parsedDarts })
+          void submitTurn({ mode: 'PER_DART', darts: parsed })
         }
         return
       }
@@ -720,7 +735,8 @@ export default function GamePage() {
           </div>
           <div ref={scoreTrackRef} className="gamePlayers" data-solo={players.length < 2} data-many={players.length > 2}>
             {players.map((p) => <PlayerPanel key={p.id} player={p} isCurrent={!finished && p.id === currentPlayer?.id}
-              leg={leg} settings={settings} match={match} stats={statsByPlayerId[p.id]} />)}
+              leg={leg} match={match} stats={statsByPlayerId[p.id]} outRule={outRule}
+              preview={p.id === currentPlayer?.id ? preview : null} />)}
             {!players.length ? <p className="playerCard help">Waiting for the scoreboard…</p> : null}
           </div>
           {!finished && !canSubmitNow && !autodartsControllingTurn ? <div className="turnBanner">
@@ -739,7 +755,7 @@ export default function GamePage() {
           name={currentPlayer?.name ?? 'Enter visit'} remaining={isX01 && currentLegPlayer?.isIn ? currentLegPlayer.remaining : null}
           boardStatus={boardStatus}
           canUndo={Boolean(leg?.turns.length || match?.currentLegIndex)}
-           canEdit={canEditNow} canSubmit={canSubmitNow} submitting={submitting}
+          canEdit={canEditNow} canSubmit={canSubmitNow} submitting={submitting}
           onSubmit={(points) => void submitTurn(points === undefined ? undefined : { mode: 'TOTAL', total: points })} /> : null}
       </div>
 
@@ -838,8 +854,8 @@ function MatchTurnEntry({
   perDartOnly: boolean
   totalText: string
   setTotalText: (t: string) => void
-  darts: Dart[]
-  onDartChange: (index: number, dart: Dart) => void
+  darts: DartSlot[]
+  onDartChange: (index: number, dart: DartSlot) => void
   name: string
   remaining: number | null
   boardStatus: string | null
@@ -852,7 +868,7 @@ function MatchTurnEntry({
   const menu = useContext(ScoringMenuContext)
   const [enterRemaining, setEnterRemaining] = useState(false)
   const [remainingText, setRemainingText] = useState('')
-  const totalFromDarts = darts.reduce((acc, d) => acc + dartPoints(d), 0)
+  const totalFromDarts = darts.reduce((acc, d) => acc + (d ? dartPoints(d) : 0), 0)
   const totalMode = entryMode === 'TOTAL' && !perDartOnly
   const canEnterRemaining = totalMode && remaining !== null
   const usingRemaining = canEnterRemaining && enterRemaining
@@ -945,13 +961,12 @@ function dartToLabel(d: Dart): string {
   return `${d.segment}`
 }
 
-function sameDarts(a: Dart[], b: Dart[]): boolean {
+function sameDarts(a: DartSlot[], b: DartSlot[]): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
     const x = a[i]
     const y = b[i]
-    if (!x || !y) return false
-    if (x.segment !== y.segment || x.multiplier !== y.multiplier) return false
+    if (x?.segment !== y?.segment || x?.multiplier !== y?.multiplier) return false
   }
   return true
 }
@@ -1566,28 +1581,34 @@ function PlayerPanel({
   player,
   isCurrent,
   leg,
-  settings,
   match,
   stats,
+  outRule,
+  preview,
 }: {
   player: Player
   isCurrent: boolean
   leg: MatchSnapshot['leg'] | undefined
-  settings: MatchSnapshot['settings'] | undefined
   match: MatchSnapshot | undefined
   stats: PlayerStats | undefined
+  outRule: OutRule | null
+  preview: (ReturnType<typeof applyMatchTurn> & { dartsLeft: number }) | null
 }) {
   const ps = leg?.players?.find((x) => x.playerId === player.id)
-  const remaining = ps?.remaining
+  const remaining = preview?.remainingAfter ?? ps?.remaining
+  const settings = match?.settings
   const isX01 = settings?.gameType === 'X01'
   const practice = settings?.gameType === 'PRACTICE'
-  const outRule: OutRule | null = isX01 ? (settings.doubleOut ? 'DOUBLE' : settings.masterOut ? 'MASTER' : 'ANY')
-    : practice && (settings.practiceMode === 'X01' || settings.practiceMode === 'RANDOM_CHECKOUT') ? 'DOUBLE' : null
-  const isIn = ps?.isIn
-  const checkout = useMemo(() => (
-    match?.status === 'LIVE' && outRule && isIn && remaining !== undefined && remaining >= (outRule === 'ANY' ? 1 : 2) && remaining <= (outRule === 'DOUBLE' ? 170 : 180)
-      ? suggestCheckout({ remaining, outRule })?.labels.map((label) => /^\d+$/.test(label) ? `S${label}` : label).join(' · ') : undefined
-  ), [match?.status, outRule, isIn, remaining])
+  const isIn = preview?.isInAfter ?? ps?.isIn
+  const dartsLeft = preview?.dartsLeft ?? 3
+  const checkout = useMemo(() => {
+    if (preview?.isBust) return 'Bust · score stays the same'
+    if (preview?.didCheckout && outRule) return 'Checkout · ready to score'
+    if (match?.status !== 'LIVE' || !outRule || !isIn || remaining === undefined) return null
+    if (isCurrent) return checkoutHint(remaining, outRule, dartsLeft)
+    const finish = suggestCheckout({ remaining, outRule })
+    return finish ? `Checkout: ${finish.labels.join(' → ')}` : null
+  }, [match?.status, outRule, isIn, remaining, dartsLeft, isCurrent, preview?.isBust, preview?.didCheckout])
   const playerTurns = leg?.turns.filter((turn) => turn.playerId === player.id) ?? []
   const recent = playerTurns.slice(-3)
   const thrown = playerTurns.reduce((sum, turn) => sum + (Array.isArray(turn.input?.darts) ? turn.input.darts.length : 3), 0)
@@ -1600,6 +1621,8 @@ function PlayerPanel({
         <strong className="scoreName" title={player.name}>{player.name}</strong></span>{isCurrent ? <span className="srOnly">Throwing</span> : null}</div>
       <div className="scoreMeta">
         {practice ? <span className="scoreChip">Darts <b>{stats?.dartsThrown ?? thrown}</b></span> : <span className="scoreChip">Legs <b>{legWins}</b></span>}
+        {practice && settings.practiceMode === 'X01' && leg ? <span className="scoreChip">Leg <b>{leg.legNumber}</b></span> : null}
+        {preview && outRule && !preview.isBust && !preview.didCheckout ? <span className="scoreChip">Darts left <b>{dartsLeft}</b></span> : null}
         {match?.settings.setsEnabled ? <span className="scoreChip">Sets <b>{stats?.setsWon ?? 0}</b></span> : null}
         {isX01 && settings.doubleIn && !isIn ? <span className="scoreChip">Not in</span> : null}
       </div>
@@ -1612,7 +1635,7 @@ function PlayerPanel({
         {isX01 ? <div className="scoreAverages" aria-label="Three-dart averages">
           <span>Leg <b>{legAverage?.toFixed(1) ?? '–'}</b></span><span>Match <b>{stats?.threeDartAvg?.toFixed(1) ?? '–'}</b></span>
         </div> : null}
-        {outRule ? <div className="scoreCheckout">{checkout ? <span aria-label={`Checkout: ${checkout}`}>{checkout}</span> : null}</div> : null}
+        {outRule ? <div className="scoreCheckout" aria-live={isCurrent ? 'polite' : undefined}>{checkout ? <span>{checkout}</span> : null}</div> : null}
       </div>
     </article>
   )

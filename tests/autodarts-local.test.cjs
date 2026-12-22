@@ -249,7 +249,7 @@ async function exerciseBoard(t, source) {
       { settings: { ...practice, practiceMode: 'TRIPLES' }, hits: [[1, 3], [2, 3], [0, 0]], remaining: 3 },
       {
         settings: { ...practice, practiceMode: 'X01', startScore: 121 },
-        hits: [[20, 3], [20, 3], [10, 2]], correctedFirst: { segment: 20, multiplier: 1 }, remaining: 21,
+        hits: [[20, 3], [20, 3], [20, 2]], correctedFirst: { segment: 7, multiplier: 3 }, remaining: 121,
       },
       { settings: { ...practice, practiceMode: 'RANDOM_CHECKOUT' }, hits: [[19, 3], [16, 3], [12, 2]], remaining: 0 },
     ]
@@ -271,9 +271,16 @@ async function exerciseBoard(t, source) {
       const cleared = snapshotWhere((s) => s.code === current.code && s.room.autodartsPending?.boardCleared)
       state = { running: true, throws: [] }
       assert.equal((await cleared).room.autodartsPending.id, autodartsPending.id)
-      const scored = snapshotWhere((s) => s.code === current.code && s.match.leg.turns.length === 1)
+      const scored = snapshotWhere((s) => s.code === current.code &&
+        (correctedFirst ? s.match.leg.legNumber === 2 : s.match.leg.turns.length === 1))
       await emit('game:submitTurn', { darts, autodarts: { captureId: autodartsPending.id, onTakeout: true } })
-      assert.equal((await scored).match.leg.players[0].remaining, remaining)
+      const scoredVisit = await scored
+      assert.equal(scoredVisit.match.leg.players[0].remaining, remaining)
+      if (correctedFirst) {
+        assert.equal(scoredVisit.match.status, 'LIVE')
+        assert.equal(scoredVisit.room.autodarts.status, 'CONNECTED')
+        assert.equal(scoredVisit.room.autodartsPending, null)
+      }
     }
 
     // A board without a takeout signal can still be scored with the manual button.

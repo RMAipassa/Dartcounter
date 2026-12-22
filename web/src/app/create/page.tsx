@@ -258,6 +258,7 @@ export default function CreatePage() {
                         </button>
                       ))}
                     </div>
+                    <span className="help">A new leg starts after every checkout.</span>
                   </div>
                 ) : (
                   <div className="col">

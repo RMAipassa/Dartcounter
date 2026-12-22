@@ -70,10 +70,11 @@ import {
 import { GameRuleError } from './game/errors'
 import type { AroundSettings, Dart, GameSettings, PracticeSettings, TurnInput, TurnRecord, X01Settings } from './game/types'
 import { computeAroundLegSnapshot, validateAroundSettings } from './game/around'
-import { applyPracticeTurn, computePracticeLegSnapshot, validatePracticeSettings } from './game/practice'
+import { computePracticeLegSnapshot, validatePracticeSettings } from './game/practice'
 import { AutodartsService, type AutodartsDartEvent, type AutodartsRoomState, type AutodartsRuntimeMode } from './integrations/autodarts'
 import { testLocalBoard } from './integrations/autodarts-local'
-import { applyX01Turn, computeMatchSnapshot, totalTurnsInMatch, validateX01Settings } from './game/x01'
+import { computeMatchSnapshot, totalTurnsInMatch, validateX01Settings } from './game/x01'
+import { applyMatchTurn } from './game/turn'
 import { computePlayerStats } from './game/stats'
 import {
   addClient,
@@ -1837,135 +1838,6 @@ function computeMatchSnapshotForRoom(match: any) {
   return computeMatchSnapshot(match)
 }
 
-function applyTurnForCurrentMode(args: {
-  settings: GameSettings
-  remainingBefore: number
-  isInBefore: boolean
-  input: TurnInput
-  legMeta?: { setNumber: number; legNumber: number }
-}) {
-  if (args.settings.gameType === 'PRACTICE') {
-    if (!args.legMeta) throw new GameRuleError('INVALID_STATE', 'Practice mode needs leg context')
-    return applyPracticeTurn({
-      settings: args.settings as PracticeSettings,
-      stateBefore: { remaining: args.remainingBefore, isIn: args.isInBefore },
-      input: args.input,
-      legMeta: args.legMeta,
-    })
-  }
-  if (args.settings.gameType === 'AROUND') {
-    return applyAroundTurnForServer({ settings: args.settings, targetBefore: args.remainingBefore, input: args.input })
-  }
-  return applyX01Turn({
-    remainingBefore: args.remainingBefore,
-    isInBefore: args.isInBefore,
-    input: args.input,
-    settings: args.settings as X01Settings,
-  })
-}
-
-function applyAroundTurnForServer(args: { settings: AroundSettings; targetBefore: number; input: TurnInput }) {
-  const targetBefore = args.targetBefore
-  const advanceByMultiplier = Boolean(args.settings.advanceByMultiplier)
-  const nextTarget = (current: number) => {
-    const targets = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25]
-    const idx = targets.findIndex((t) => t === current)
-    if (idx < 0) return 1
-    if (idx >= targets.length - 1) return 0
-    return targets[idx + 1]
-  }
-
-  const advanceTarget = (current: number, steps: number) => {
-    let next = current
-    const count = Number.isInteger(steps) && steps > 0 ? steps : 1
-    for (let i = 0; i < count; i++) {
-      next = nextTarget(next)
-      if (next === 0) break
-    }
-    return next
-  }
-
-  const isHit = (dart: Dart, target: number) => {
-    if (target === 25) return dart.segment === 25 && (dart.multiplier === 1 || dart.multiplier === 2)
-    return dart.segment === target && dart.multiplier > 0
-  }
-
-  if (targetBefore === 0) {
-    return {
-      scoreTotal: 0,
-      isBust: false,
-      didCheckout: true,
-      checkoutDartIndex: null,
-      remainingBefore: 0,
-      remainingAfter: 0,
-      isInBefore: true,
-      isInAfter: true,
-    }
-  }
-
-  const perDartInput = args.input.mode === 'PER_DART' ? args.input.darts : args.input.darts
-  if (perDartInput) {
-    let target = targetBefore
-    let scoreTotal = 0
-    let checkoutDartIndex: number | null = null
-
-    for (let i = 0; i < perDartInput.length; i++) {
-      if (target === 0) break
-      const d = perDartInput[i]
-      if (!isHit(d, target)) continue
-      scoreTotal += d.segment === 25 ? (d.multiplier === 2 ? 50 : 25) : d.segment * d.multiplier
-      const steps = advanceByMultiplier ? Math.max(1, d.multiplier) : 1
-      target = advanceTarget(target, steps)
-      if (target === 0) {
-        checkoutDartIndex = i
-        break
-      }
-    }
-
-    if (args.input.mode === 'TOTAL') {
-      const derivedTotal = perDartInput.reduce(
-        (sum, d) => sum + (d.segment === 25 ? (d.multiplier === 2 ? 50 : 25) : d.segment * d.multiplier),
-        0,
-      )
-      if (derivedTotal !== args.input.total) {
-        throw new GameRuleError('TURN_TOTAL_MISMATCH', 'Provided total does not match darts sum', {
-          total: args.input.total,
-          derived: derivedTotal,
-        })
-      }
-    }
-
-    return {
-      scoreTotal,
-      isBust: false,
-      didCheckout: target === 0,
-      checkoutDartIndex,
-      remainingBefore: targetBefore,
-      remainingAfter: target,
-      isInBefore: true,
-      isInAfter: true,
-    }
-  }
-
-  if (args.input.mode !== 'TOTAL') {
-    throw new GameRuleError('INVALID_TURN', 'Invalid around turn input mode', { mode: args.input.mode })
-  }
-
-  const t = args.input.total
-  const hit = targetBefore === 25 ? t === 25 || t === 50 : t === targetBefore || t === targetBefore * 2 || t === targetBefore * 3
-  const after = hit ? nextTarget(targetBefore) : targetBefore
-  return {
-    scoreTotal: hit ? t : 0,
-    isBust: false,
-    didCheckout: after === 0,
-    checkoutDartIndex: null,
-    remainingBefore: targetBefore,
-    remainingAfter: after,
-    isInBefore: true,
-    isInAfter: true,
-  }
-}
-
 function emitSnapshot(code: string) {
   const room = getRoom(code)
   const tournamentMatch = getTournamentMatchForRoomCode(code)
@@ -2133,7 +2005,7 @@ function submitTurnForCurrentPlayer(args: {
   }
 
   // Validate against current player state before mutating server state
-  const applied = applyTurnForCurrentMode({
+  const applied = applyMatchTurn({
     settings: room.match.settings,
     remainingBefore: currentPlayerState.remaining,
     isInBefore: currentPlayerState.isIn,
@@ -2155,7 +2027,9 @@ function submitTurnForCurrentPlayer(args: {
     if (!winnerId) return false
 
     leg.winnerPlayerId = winnerId
-    if (room.match.settings.gameType === 'PRACTICE') {
+    const settings = room.match.settings
+    const continuousPractice = settings.gameType === 'PRACTICE' && settings.practiceMode === 'X01'
+    if (settings.gameType === 'PRACTICE' && !continuousPractice) {
       room.match.status = 'FINISHED'
       return true
     }
@@ -2164,7 +2038,7 @@ function submitTurnForCurrentPlayer(args: {
     finishedSetNumber = leg.setNumber
     room.match.legsWonByPlayerId[winnerId] = (room.match.legsWonByPlayerId[winnerId] ?? 0) + 1
     room.match.legsWonInCurrentSetByPlayerId[winnerId] = (room.match.legsWonInCurrentSetByPlayerId[winnerId] ?? 0) + 1
-    if (room.match.legsWonInCurrentSetByPlayerId[winnerId] >= room.match.settings.legsToWin) {
+    if (!continuousPractice && room.match.legsWonInCurrentSetByPlayerId[winnerId] >= settings.legsToWin) {
       if (!room.match.settings.setsEnabled) {
         room.match.status = 'FINISHED'
       } else {
@@ -2183,14 +2057,14 @@ function submitTurnForCurrentPlayer(args: {
     if (room.match.status !== 'FINISHED') {
       const nextLegNumber = leg.legNumber + 1
       const nextStartingPlayerIndex = (leg.startingPlayerIndex + 1) % room.match.players.length
-      room.match.legs.push({
+      room.match.legs.splice(room.match.currentLegIndex + 1, room.match.legs.length, {
         setNumber: room.match.currentSetNumber,
         legNumber: nextLegNumber,
         startingPlayerIndex: nextStartingPlayerIndex,
         turns: [],
         winnerPlayerId: null,
       })
-      room.match.currentLegIndex = room.match.legs.length - 1
+      room.match.currentLegIndex += 1
     }
     return room.match.status === 'FINISHED'
   })
@@ -2295,7 +2169,7 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
 
   let applied
   try {
-    applied = applyTurnForCurrentMode({
+    applied = applyMatchTurn({
       settings: room.match.settings,
       remainingBefore: currentPlayerState.remaining,
       isInBefore: currentPlayerState.isIn,
@@ -3511,12 +3385,20 @@ io.on('connection', (socket) => {
 
       updateSavedRoom(room, () => {
         // Find last turn in current leg, or previous leg.
+        const settings = room.match.settings
+        const continuousPractice = settings.gameType === 'PRACTICE' && settings.practiceMode === 'X01'
         let leg = room.match.legs[room.match.currentLegIndex]
         if (!leg) throw new GameRuleError('INVALID_STATE', 'No leg')
 
         if (leg.turns.length === 0 && room.match.currentLegIndex > 0) {
+          room.match.legs.splice(room.match.currentLegIndex)
           room.match.currentLegIndex -= 1
           leg = room.match.legs[room.match.currentLegIndex]
+          if (continuousPractice && leg.winnerPlayerId) {
+            const winner = leg.winnerPlayerId
+            room.match.legsWonByPlayerId[winner] -= 1
+            room.match.legsWonInCurrentSetByPlayerId[winner] -= 1
+          }
           leg.winnerPlayerId = null
         }
 
@@ -3526,7 +3408,7 @@ io.on('connection', (socket) => {
         // If we undid the first ever turn, unlock settings.
         if (totalTurnsInMatch(room.match) === 0) {
           room.match.lockedAt = null
-          if (room.match.status === 'LIVE') room.match.status = 'LOBBY'
+          if (room.match.status === 'LIVE' && !continuousPractice) room.match.status = 'LOBBY'
         }
       })
 

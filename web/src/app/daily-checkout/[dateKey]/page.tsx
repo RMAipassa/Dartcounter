@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
-import { reviewedVisit, toEditorDarts } from '@/lib/dart-entry'
+import { toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
+import { checkoutHint } from '@/lib/checkout'
+import { applyX01Turn } from '../../../../../src/game/x01'
 import type { AutodartsRoomState, Dart } from '@/lib/types'
 import DartKeypad from '@/components/DartKeypad'
 import { ScoringHeader, ScoringMenu, ScoringMenuSection } from '@/components/ScoringScreen'
@@ -65,7 +67,7 @@ export default function DailyCheckoutGamePage() {
   }, [])
   const [darts, setDarts] = useState(() => toEditorDarts([]))
   const dartsRef = useRef(darts)
-  const editDarts = useCallback((edited: Dart[]) => {
+  const editDarts = useCallback((edited: DartSlot[]) => {
     dartsRef.current = edited
     setDarts(edited)
   }, [])
@@ -76,6 +78,14 @@ export default function DailyCheckoutGamePage() {
   const [boardVisit, setBoardVisit] = useState<number | 'SCORED' | 'INTERRUPTED' | null>(null)
   const boardCaptureRef = useRef<{ count: number; needsManualScore: boolean } | null>(null)
   const watchBoardForRun = view?.dateKey === dateKey && remaining != null && remaining > 0
+  const enteredDarts = visitDarts(darts, typeof boardVisit === 'number' ? boardVisit : undefined)
+  const preview = remaining && enteredDarts.length > 0 ? applyDailyVisit(remaining, enteredDarts) : null
+  const shownRemaining = preview?.remainingAfter ?? remaining
+  const hint = useMemo(() => {
+    if (preview?.isBust) return 'Bust · score stays the same'
+    if (preview?.didCheckout) return 'Checkout · ready to score'
+    return shownRemaining ? checkoutHint(shownRemaining, 'DOUBLE', 3 - enteredDarts.length) : null
+  }, [shownRemaining, preview?.isBust, preview?.didCheckout, enteredDarts.length])
 
   useEffect(() => {
     const request = new AbortController()
@@ -136,10 +146,10 @@ export default function DailyCheckoutGamePage() {
         visit: turns.length + 1,
         darts: visit,
         entered: visit.reduce((sum, dart) => sum + dartPoints(dart), 0),
-        applied: applied.scoreApplied,
+        applied: applied.scoreTotal,
         dartsThrown: applied.dartsThrown,
         checkedOutOnDart: applied.checkoutDartIndex == null ? null : applied.checkoutDartIndex + 1,
-        bust: applied.bust,
+        bust: applied.isBust,
         remainingAfter: applied.remainingAfter,
       },
     ]
@@ -180,7 +190,7 @@ export default function DailyCheckoutGamePage() {
       if (capture.needsManualScore || !runRef.current.remaining) return
       if (update.type === 'TAKEOUT') {
         if (capture.count === 0) return
-        const visit = reviewedVisit(dartsRef.current, capture.count)
+        const visit = visitDarts(dartsRef.current, capture.count)
         // Consume this visit before updating the run so repeated takeout events cannot score twice.
         capture.count = 0
         addTurn(visit)
@@ -230,7 +240,8 @@ export default function DailyCheckoutGamePage() {
     if (runRef.current !== run || remaining == null || remaining <= 0) return
     const count = boardCaptureRef.current?.count ?? 0
     boardCaptureRef.current = null
-    addTurn(count > 0 ? reviewedVisit(dartsRef.current, count) : dartsRef.current)
+    const visit = visitDarts(dartsRef.current, count)
+    addTurn(visit.length ? visit : visitDarts(dartsRef.current, 3))
     setBoardWatchRevision((previous) => previous + 1)
   }
 
@@ -253,15 +264,16 @@ export default function DailyCheckoutGamePage() {
           <div className="gamePlayers" data-solo="true">
             <article className="playerCard" data-current="true">
               <div className="scoreCardHeader"><strong className="scoreName">{remaining === 0 ? 'Checkout complete' : 'Remaining'}</strong><span className="scoreTurn">Double out</span></div>
-              <div className="playerBigNum">{remaining ?? '–'}</div>
+              <div className="playerBigNum">{shownRemaining ?? '–'}</div>
               <div className="scoreMeta"><span>Target {view?.target ?? '–'}</span><span>{turns.length} visits</span><span>{turns.reduce((sum, t) => sum + t.dartsThrown, 0)} darts</span></div>
+              {remaining !== 0 ? <div className="scoreCheckout" aria-live="polite">{hint ? <span>{hint}</span> : null}</div> : null}
             </article>
           </div>
           {remaining === 0 ? <div className="turnBanner" role="status">{busy ? 'Submitting result…' : submitted ? 'Result submitted' : 'Result not submitted'}</div> : null}
         </section>
         {remaining !== 0 ? <fieldset className="card turnEntry" disabled={busy || remaining == null || !view}>
           <legend className="srOnly">Enter visit</legend>
-          <div className="entryDisplay"><span className="entryTitle">Enter visit</span><output className="entryScore">{darts.reduce((sum, dart) => sum + dartPoints(dart), 0)}</output></div>
+          <div className="entryDisplay"><span className="entryTitle">Enter visit</span><output className="entryScore">{enteredDarts.reduce((sum, dart) => sum + dartPoints(dart), 0)}</output></div>
           {boardState ? <div className="entryNote" role="status">
             {boardState.status === 'CONNECTED'
               ? boardVisit === 'SCORED' ? 'Darts removed. Visit scored.'
@@ -348,53 +360,19 @@ function dartPoints(d: Dart): number {
   return d.segment === 25 ? (d.multiplier === 2 ? 50 : 25) : d.segment * d.multiplier
 }
 
-function applyDailyVisit(
-  remainingBefore: number,
-  darts: Dart[],
-): {
-  scoreApplied: number
-  remainingAfter: number
-  bust: boolean
-  dartsThrown: number
-  checkoutDartIndex: number | null
-} {
-  let remaining = remainingBefore
-  let scored = 0
-
-  for (let i = 0; i < darts.length; i++) {
-    const val = dartPoints(darts[i])
-    const next = remaining - val
-
-    if (next < 0) {
-      return {
-        scoreApplied: 0,
-        remainingAfter: remainingBefore,
-        bust: true,
-        dartsThrown: i + 1,
-        checkoutDartIndex: null,
-      }
-    }
-
-    scored += val
-    remaining = next
-
-    if (remaining === 0) {
-      return {
-        scoreApplied: scored,
-        remainingAfter: 0,
-        bust: false,
-        dartsThrown: i + 1,
-        checkoutDartIndex: i,
-      }
-    }
-  }
-
+function applyDailyVisit(remainingBefore: number, darts: Dart[]) {
+  const applied = applyX01Turn({
+    settings: {
+      gameType: 'X01', startScore: remainingBefore, legsToWin: 1, setsEnabled: false, setsToWin: 0,
+      doubleIn: false, doubleOut: true, masterOut: false,
+    },
+    remainingBefore,
+    isInBefore: true,
+    input: { mode: 'PER_DART', darts },
+  })
   return {
-    scoreApplied: scored,
-    remainingAfter: remaining,
-    bust: false,
-    dartsThrown: darts.length,
-    checkoutDartIndex: null,
+    ...applied,
+    dartsThrown: applied.checkoutDartIndex === null ? darts.length : applied.checkoutDartIndex + 1,
   }
 }
 

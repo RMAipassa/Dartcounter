@@ -191,7 +191,27 @@ test('restores matches and controllers after refresh and a forced server restart
     await emit(setHost, 'lobby:startGame', { hostSecret: setRoom.hostSecret, startingPlayerIndex: 0 })
     await emit(setHost, 'game:submitTurn', { darts: [{ segment: 20, multiplier: 3 }, { segment: 7, multiplier: 3 }, { segment: 20, multiplier: 2 }] })
     const training = await client(server.url, sockets)
-    const practiceRoom = await emit(training, 'room:create', { name: 'Practice', settings: practice })
+    const { response: practiceRoom } = await eventWithSnapshot(training, 'room:create', {
+      name: 'Practice', settings: { ...practice, startScore: 121 },
+    })
+    const finish = { darts: [{ segment: 20, multiplier: 3 }, { segment: 7, multiplier: 3 }, { segment: 20, multiplier: 2 }] }
+    const firstPracticeLeg = (await eventWithSnapshot(training, 'game:submitTurn', finish)).snapshot.match
+    assert.equal(firstPracticeLeg.status, 'LIVE')
+    assert.equal(firstPracticeLeg.leg.legNumber, 2)
+    assert.equal(firstPracticeLeg.leg.players[0].remaining, 121)
+
+    const undone = (await eventWithSnapshot(training, 'game:undoLastTurn', { hostSecret: practiceRoom.hostSecret })).snapshot.match
+    assert.equal(undone.status, 'LIVE')
+    assert.equal(undone.leg.legNumber, 1)
+    assert.equal(undone.legsWonByPlayerId[practiceRoom.playerId], 0)
+
+    await eventWithSnapshot(training, 'game:submitTurn', finish)
+    const secondPracticeLeg = (await eventWithSnapshot(training, 'game:submitTurn', finish)).snapshot.match
+    assert.equal(secondPracticeLeg.currentLegIndex, 2)
+    assert.equal(secondPracticeLeg.leg.legNumber, 3)
+    assert.equal(secondPracticeLeg.leg.players[0].remaining, 121)
+    assert.equal(secondPracticeLeg.legsWonByPlayerId[practiceRoom.playerId], 2)
+    assert.equal(secondPracticeLeg.statsByPlayerId[practiceRoom.playerId].dartsThrown, 6)
 
     // Kill immediately after the successful acknowledgements, like the Windows updater.
     await stopServer(server)

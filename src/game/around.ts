@@ -45,7 +45,7 @@ function isHitTarget(d: Dart, target: number): boolean {
   return d.segment === target && d.multiplier > 0
 }
 
-function applyAroundTurn(args: {
+export function applyAroundTurn(args: {
   settings: AroundSettings
   targetBefore: number
   input: TurnInput
