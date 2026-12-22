@@ -55,6 +55,7 @@ export type AutodartsRoomState = {
 }
 
 export type AutodartsPendingTurn = {
+  id: string
   playerId: string
   darts: Dart[]
   ready: boolean

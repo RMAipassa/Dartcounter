@@ -8,6 +8,7 @@ import { getSocket } from '@/lib/socket'
 import { rememberActiveMatch, subscribeToRoom } from '@/lib/room-session'
 import type { AutodartsPendingTurn, Dart, MatchSnapshot, Player, PlayerStats, RoomSnapshot } from '@/lib/types'
 import { suggestCheckout, type OutRule } from '@/lib/checkout'
+import { reviewedVisit, toEditorDarts } from '@/lib/dart-entry'
 import DartKeypad from '@/components/DartKeypad'
 import { ScoringHeader, ScoringMenu, ScoringMenuContext, ScoringMenuSection } from '@/components/ScoringScreen'
 import Icon from '@/components/Icon'
@@ -29,14 +30,16 @@ export default function GamePage() {
   const [entryRevision, setEntryRevision] = useState(0)
   const submittingRef = useRef(false)
   const [entryMode, setEntryMode] = useState<'TOTAL' | 'PER_DART'>('TOTAL')
-  const [darts, setDarts] = useState<Dart[]>([
-    { segment: 0, multiplier: 0 },
-    { segment: 0, multiplier: 0 },
-    { segment: 0, multiplier: 0 },
-  ])
+  const [darts, setDarts] = useState(() => toEditorDarts([]))
+  const dartsRef = useRef(darts)
+  const updateDarts = useCallback((draft: Dart[]) => {
+    dartsRef.current = draft
+    setDarts(draft)
+  }, [])
 
   const [autodartsLastDart, setAutodartsLastDart] = useState<Dart | null>(null)
-  const [autodartsLoadedForReview, setAutodartsLoadedForReview] = useState<{ playerId: string; darts: Dart[] } | null>(null)
+  const pendingCaptureRef = useRef<AutodartsPendingTurn | null>(null)
+  const attemptedTakeoutRef = useRef<string | null>(null)
   const [voiceSupported, setVoiceSupported] = useState(false)
   const [voiceListening, setVoiceListening] = useState(false)
   const [voiceLastTranscript, setVoiceLastTranscript] = useState<string>('')
@@ -126,7 +129,6 @@ export default function GamePage() {
     if (!hydrated) return
     const socket = getSocket(serverUrl)
     let mounted = true
-    let previousCapture: AutodartsPendingTurn | null = null
 
     socket.on('room:snapshot', (s: RoomSnapshot) => {
       if (!mounted) return
@@ -146,23 +148,20 @@ export default function GamePage() {
       }
 
       const pending = s.match.status === 'LIVE' ? s.room?.autodartsPending ?? null : null
+      const previousCapture = pendingCaptureRef.current
+      pendingCaptureRef.current = pending
       if (pending) {
-        const dartsChanged = !previousCapture || previousCapture.playerId !== pending.playerId || !sameDarts(previousCapture.darts, pending.darts)
-        const pendingDarts = toEditorDarts(pending.darts)
-        // A takeout or other state update must not overwrite edits to the same darts.
-        if (dartsChanged && pending.darts.length > 0) {
+        if (previousCapture?.id !== pending.id) {
           setEntryMode('PER_DART')
-          setDarts(pendingDarts)
+          updateDarts(toEditorDarts(pending.darts))
+          setEntryRevision((revision) => revision + 1)
+        } else if (pending.darts.length > previousCapture.darts.length) {
+          // Fill only the newly detected slots; the player may have corrected earlier darts.
+          const draft = dartsRef.current.slice()
+          for (let i = previousCapture.darts.length; i < pending.darts.length; i++) draft[i] = pending.darts[i]
+          updateDarts(draft)
         }
-        if (pending.ready && (dartsChanged || !previousCapture?.ready)) {
-          setAutodartsLoadedForReview({ playerId: pending.playerId, darts: pendingDarts })
-          setToast('Autodarts captured turn. Review and submit.')
-          setTimeout(() => setToast(null), 1800)
-        }
-      } else {
-        setAutodartsLoadedForReview(null)
       }
-      previousCapture = pending
     })
 
     socket.on('room:autodartsDart', (evt: any) => {
@@ -175,16 +174,20 @@ export default function GamePage() {
 
     socket.on('room:autodartsTurnCleared', (evt: any) => {
       if (!mounted) return
-      previousCapture = null
-      setAutodartsLoadedForReview(null)
+      pendingCaptureRef.current = null
       const who = typeof evt?.by === 'string' ? evt.by : 'player'
       setToast(`Autodarts turn cleared by ${who}`)
       setTimeout(() => setToast(null), 1600)
     })
 
     socket.on('room:turnAccepted', (evt: any) => {
+      if (!mounted) return
+      pendingCaptureRef.current = null
       voicePendingSubmitRef.current = null
-      if (!mounted || !voiceCalloutsEnabledRef.current) return
+      setEntryRevision((revision) => revision + 1)
+      setTotalText('')
+      updateDarts(toEditorDarts([]))
+      if (!voiceCalloutsEnabledRef.current) return
       void enqueueCalloutPlayback(() => playTurnCallout(evt, voiceLang, activeCalloutAudioRef, missingCalloutAudioRef))
     })
 
@@ -192,13 +195,14 @@ export default function GamePage() {
 
     return () => {
       mounted = false
+      pendingCaptureRef.current = null
       stop()
       socket.off('room:snapshot')
       socket.off('room:autodartsDart')
       socket.off('room:autodartsTurnCleared')
       socket.off('room:turnAccepted')
     }
-  }, [code, serverUrl, hydrated, enqueueCalloutPlayback])
+  }, [code, serverUrl, hydrated, enqueueCalloutPlayback, updateDarts])
 
   const match = snap?.match
   const leg = match?.leg
@@ -220,6 +224,7 @@ export default function GamePage() {
   const practicePerDartOnly = Boolean(isPractice && settings.practiceMode !== 'X01')
   const autodarts = snap?.room?.autodarts
   const pendingCapture = match?.status === 'LIVE' ? snap?.room?.autodartsPending : null
+  const pendingCaptureId = pendingCapture?.id
   const autodartsBuffer = pendingCapture?.darts ?? []
   const autodartsBufferPlayerId = pendingCapture?.playerId ?? null
   const autodartsBufferReady = pendingCapture?.ready ?? false
@@ -246,14 +251,13 @@ export default function GamePage() {
     autodarts?.status === 'CONNECTED' &&
     autodartsBuffer.length > 0 &&
     autodartsBufferPlayerId === currentPlayer?.id
-  const autodartsTurnReady = autodartsControllingTurn && autodartsBufferReady
   const boardStatus = autodarts?.status !== 'CONNECTED' ? null
-    : pendingCapture?.boardCleared ? 'Darts removed. Review and submit.'
-    : autodartsTurnReady ? 'Review captured visit' : 'Autodarts connected'
-  const canSubmitNow = match?.status === 'LIVE' && canSubmitByControl && (!autodartsControllingTurn || autodartsTurnReady)
+    : pendingCapture?.boardCleared ? 'Darts removed'
+    : autodartsControllingTurn ? 'Review your darts, then remove them to score.' : 'Autodarts connected'
+  const canEditNow = match?.status === 'LIVE' && canSubmitByControl
+  const canSubmitNow = canEditNow && (!autodartsControllingTurn || autodartsBufferReady)
   const autodartsReviewEdited =
-    Boolean(autodartsLoadedForReview) &&
-    (entryMode !== 'PER_DART' || !sameDarts(darts, autodartsLoadedForReview?.darts ?? []))
+    autodartsControllingTurn && !sameDarts(darts, toEditorDarts(autodartsBuffer))
 
   const currentLegPlayer = currentPlayer ? leg?.players?.find((p) => p.playerId === currentPlayer.id) : null
   const perDartOnly = autodarts?.status === 'CONNECTED' || isAround || practicePerDartOnly || Boolean(isX01 && settings.doubleIn && currentLegPlayer && !currentLegPlayer.isIn)
@@ -312,24 +316,33 @@ export default function GamePage() {
     }
   }
 
-  async function submitTurn(
+  const submitTurn = useCallback(async (
     override?: { mode?: 'TOTAL' | 'PER_DART'; total?: number; darts?: Dart[] },
-  ) {
-    if (!canSubmitNow || submittingRef.current || !getSocket(serverUrl).connected) return
+    takeoutCaptureId?: string,
+  ) => {
+    const socket = getSocket(serverUrl)
+    if (!canSubmitNow || submittingRef.current || !socket.connected) return
+    const capture = pendingCaptureRef.current
+    if (pendingCaptureId && capture?.id !== pendingCaptureId) return
+    if (takeoutCaptureId) {
+      if (capture?.id !== takeoutCaptureId || !capture.boardCleared || attemptedTakeoutRef.current === takeoutCaptureId) return
+      attemptedTakeoutRef.current = takeoutCaptureId
+    }
     submittingRef.current = true
     setSubmitting(true)
     try {
       setToast(null)
-      const submittingAutodartsSuggestion = autodartsTurnReady
-      const socket = getSocket(serverUrl)
-      const payload: any = {}
+      const payload: { total?: number; darts?: Dart[]; autodarts?: { captureId: string; onTakeout: boolean } } = {}
 
-      const mode = override?.mode ?? (perDartOnly ? 'PER_DART' : entryMode)
+      const mode = capture ? 'PER_DART' : override?.mode ?? (perDartOnly ? 'PER_DART' : entryMode)
       if ((settings?.gameType === 'AROUND' || (settings?.gameType === 'PRACTICE' && settings.practiceMode !== 'X01')) && mode === 'TOTAL') {
         throw new Error(`${settings.gameType} mode uses per-dart input only`)
       }
-      if (mode === 'PER_DART') {
-        payload.darts = override?.darts ?? darts
+      if (capture) {
+        payload.autodarts = { captureId: capture.id, onTakeout: Boolean(takeoutCaptureId) }
+        payload.darts = reviewedVisit(override?.darts ?? dartsRef.current, capture.darts.length)
+      } else if (mode === 'PER_DART') {
+        payload.darts = override?.darts ?? dartsRef.current
       } else {
         payload.total = override?.total ?? Number(totalText || '0')
         if (!Number.isInteger(payload.total) || payload.total < 0 || payload.total > 180) throw new Error('Enter a score from 0 to 180.')
@@ -341,19 +354,9 @@ export default function GamePage() {
         throw new Error(res?.message ?? 'Failed')
       }
 
-      setEntryRevision((revision) => revision + 1)
-      setTotalText('')
-      if (mode === 'PER_DART') {
-        setDarts([
-          { segment: 0, multiplier: 0 },
-          { segment: 0, multiplier: 0 },
-          { segment: 0, multiplier: 0 },
-        ])
-      }
-
-      voicePendingSubmitRef.current = null
-      if (submittingAutodartsSuggestion) {
-        setAutodartsLoadedForReview(null)
+      if (takeoutCaptureId) {
+        setToast('Darts removed. Visit scored.')
+        setTimeout(() => setToast(null), 1800)
       }
     } catch (e: any) {
       setToast(e?.message ?? String(e))
@@ -362,7 +365,13 @@ export default function GamePage() {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }
+  }, [canSubmitNow, entryMode, pendingCaptureId, perDartOnly, serverUrl, settings, totalText])
+
+  useEffect(() => {
+    if (pendingCapture?.boardCleared && canSubmitNow && !submitting) {
+      void submitTurn(undefined, pendingCapture.id)
+    }
+  }, [pendingCapture, canSubmitNow, submitting, submitTurn])
 
   useEffect(() => {
     if (!voiceSupported) return
@@ -525,7 +534,7 @@ export default function GamePage() {
       if (parsed) {
         const parsedDarts = toEditorDarts(parsed)
         setEntryMode('PER_DART')
-        setDarts(parsedDarts)
+        updateDarts(parsedDarts)
         voicePendingSubmitRef.current = { mode: 'PER_DART', darts: parsedDarts }
         setToast(`Voice captured: ${parsed.map((d: Dart) => dartToLabel(d)).join(', ')}`)
         setTimeout(() => setToast(null), 1800)
@@ -656,7 +665,7 @@ export default function GamePage() {
             ) : (
               <span className="pill">Capturing...</span>
             )}
-            {autodartsLoadedForReview ? (
+            {autodartsControllingTurn ? (
                <span className="pill" style={{ color: autodartsReviewEdited ? 'var(--bad)' : 'var(--text)' }}>
                 {autodartsReviewEdited ? 'Edited before submit' : 'Unchanged'}
               </span>
@@ -721,12 +730,16 @@ export default function GamePage() {
         </section>
         {!finished && (canSubmitNow || autodartsControllingTurn) ? <MatchTurnEntry key={`${match?.currentLegIndex}:${currentPlayer?.id}`}
           entryMode={entryMode} setEntryMode={setEntryMode} perDartOnly={perDartOnly}
-          totalText={totalText} setTotalText={setTotalText} darts={darts} setDarts={setDarts}
-          revision={entryRevision} reviewDarts={autodartsLoadedForReview?.darts}
+          totalText={totalText} setTotalText={setTotalText} darts={darts} onDartChange={(index, dart) => {
+            const draft = dartsRef.current.slice()
+            draft[index] = dart
+            updateDarts(draft)
+          }}
+          revision={entryRevision}
           name={currentPlayer?.name ?? 'Enter visit'} remaining={isX01 && currentLegPlayer?.isIn ? currentLegPlayer.remaining : null}
-           boardStatus={boardStatus}
+          boardStatus={boardStatus}
           canUndo={Boolean(leg?.turns.length || match?.currentLegIndex)}
-          canSubmit={canSubmitNow} submitting={submitting}
+           canEdit={canEditNow} canSubmit={canSubmitNow} submitting={submitting}
           onSubmit={(points) => void submitTurn(points === undefined ? undefined : { mode: 'TOTAL', total: points })} /> : null}
       </div>
 
@@ -805,16 +818,16 @@ function MatchTurnEntry({
   entryMode,
   setEntryMode,
   revision,
-  reviewDarts,
   perDartOnly,
   totalText,
   setTotalText,
   darts,
-  setDarts,
+  onDartChange,
   name,
   remaining,
   boardStatus,
   canUndo,
+  canEdit,
   canSubmit,
   submitting,
   onSubmit,
@@ -822,16 +835,16 @@ function MatchTurnEntry({
   entryMode: 'TOTAL' | 'PER_DART'
   setEntryMode: (m: 'TOTAL' | 'PER_DART') => void
   revision: number
-  reviewDarts?: Dart[]
   perDartOnly: boolean
   totalText: string
   setTotalText: (t: string) => void
   darts: Dart[]
-  setDarts: (d: Dart[]) => void
+  onDartChange: (index: number, dart: Dart) => void
   name: string
   remaining: number | null
   boardStatus: string | null
   canUndo: boolean
+  canEdit: boolean
   canSubmit: boolean
   submitting: boolean
   onSubmit: (points?: number) => void
@@ -847,8 +860,8 @@ function MatchTurnEntry({
   const digitLimit = usingRemaining ? Math.max(3, String(remaining).length) : 3
   const points = usingRemaining ? remaining! - Number(remainingText) : Number(totalText)
   const invalid = totalMode && displayedText !== '' && (points < 0 || points > 180)
-  const disabled = !canSubmit || submitting || Boolean(menu?.undoing)
-  const canScore = !disabled && !invalid && (!usingRemaining || remainingText !== '')
+  const disabled = !canEdit || submitting || Boolean(menu?.undoing)
+  const canScore = canSubmit && !disabled && !invalid && (!usingRemaining || remainingText !== '')
 
   useEffect(() => {
     setRemainingText('')
@@ -865,7 +878,7 @@ function MatchTurnEntry({
   }
 
   return (
-    <fieldset className="card turnEntry matchTurnEntry" disabled={!canSubmit || menu?.undoing} aria-busy={submitting}>
+    <fieldset className="card turnEntry matchTurnEntry" disabled={disabled} aria-busy={submitting}>
       <legend className="srOnly">Enter visit</legend>
       <div className="entryBar">
         <span className="currentScorer"><span className="scorerDot" aria-hidden="true" /><strong title={name}>{name}</strong></span>
@@ -905,7 +918,7 @@ function MatchTurnEntry({
               aria-label={`Enter ${score} points`} onClick={() => { setEnterRemaining(false); setTotalText(String(score)) }}>{score}</button>)}
           </div>
         </>
-      ) : <DartKeypad darts={darts} onChange={setDarts} revision={revision} reviewDarts={reviewDarts} />}
+      ) : <DartKeypad darts={darts} onDartChange={onDartChange} revision={revision} />}
       <div className="matchEntryActions">
         {menu?.undo ? <button type="button" className="btn" onClick={() => void menu.undo?.()} disabled={!canUndo} aria-label="Undo last visit"><Icon name="undo" /> Undo</button> : null}
         {canEnterRemaining ? <button type="button" className="btn" aria-pressed={usingRemaining} onClick={() => {
@@ -943,20 +956,6 @@ function sameDarts(a: Dart[], b: Dart[]): boolean {
   return true
 }
 
-function toEditorDarts(input: Dart[]): Dart[] {
-  if (!Array.isArray(input) || input.length < 1) return []
-  const out: Dart[] = [
-    { segment: 0, multiplier: 0 },
-    { segment: 0, multiplier: 0 },
-    { segment: 0, multiplier: 0 },
-  ]
-  for (let i = 0; i < 3; i++) {
-    const d = input[i]
-    if (!d) continue
-    out[i] = { segment: d.segment, multiplier: d.multiplier }
-  }
-  return out
-}
 
 function parseVoiceTurn(input: string): Dart[] | null {
   const txt = input

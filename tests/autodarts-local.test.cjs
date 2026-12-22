@@ -176,17 +176,27 @@ async function exerciseBoard(t, source) {
   assert.deepEqual(pending.darts, [{ segment: 20, multiplier: 3 }, { segment: 25, multiplier: 2 }])
   assert.equal(pending.ready, false)
 
+  const reviewed = [{ segment: 20, multiplier: 1 }, pending.darts[1]]
+  const automatic = { darts: reviewed, autodarts: { captureId: pending.id, onTakeout: true } }
+  const early = await socket.timeout(3000).emitWithAck('game:submitTurn', automatic)
+  assert.equal(early.code, 'AUTODARTS_TAKEOUT_PENDING')
+
   const takeout = snapshotWhere((s) => s.room.autodartsPending?.boardCleared)
   // The completed event is authoritative even when the previous throws are still listed.
   state = { ...state, status: 'throw', event: 'takeoutFinished' }
   const removedPartial = (await takeout).room.autodartsPending
   assert.equal(removedPartial.ready, true)
   assert.equal(removedPartial.reason, 'TAKEOUT')
+  assert.equal(removedPartial.id, pending.id)
   assert.deepEqual(removedPartial.darts, pending.darts)
 
   const submitted = snapshotWhere((s) => s.match.leg.turns.length === 1)
-  await emit('game:submitTurn', { darts: [...pending.darts, { segment: 0, multiplier: 0 }] })
-  assert.equal((await submitted).match.leg.players[0].remaining, 191)
+  await emit('game:submitTurn', automatic)
+  const scoredPartial = await submitted
+  assert.equal(scoredPartial.match.leg.players[0].remaining, 231)
+  assert.deepEqual(scoredPartial.match.leg.turns[0].input.darts, reviewed)
+  const duplicate = await socket.timeout(3000).emitWithAck('game:submitTurn', automatic)
+  assert.equal(duplicate.code, 'STALE_AUTODARTS_CAPTURE')
 
   const secondVisit = snapshotWhere((s) => s.room.autodartsPending?.ready)
   // Board Manager 2.1 can report the first new dart with the old takeoutFinished event.
@@ -198,6 +208,7 @@ async function exerciseBoard(t, source) {
     { bouncer: true, segment: { number: 0, multiplier: 0 } },
   ] }
   const secondPending = (await secondVisit).room.autodartsPending
+  assert.notEqual(secondPending.id, pending.id)
   assert.equal(secondPending.reason, 'THREE_DARTS')
   assert.equal(secondPending.boardCleared, false)
   assert.deepEqual(secondPending.darts, [
@@ -211,6 +222,8 @@ async function exerciseBoard(t, source) {
   const removedFull = (await fullTakeout).room.autodartsPending
   assert.equal(removedFull.reason, 'THREE_DARTS')
   assert.deepEqual(removedFull.darts, secondPending.darts)
+  const staleTakeout = await socket.timeout(3000).emitWithAck('game:submitTurn', automatic)
+  assert.equal(staleTakeout.code, 'STALE_AUTODARTS_CAPTURE')
 
   if (!bridgeUrl) {
     const replacement = await post(boardSettings, { boardUrl: 'http://127.0.0.1:3180' }, login.token, { 'x-forwarded-host': 'dartcounter.example' })
@@ -234,27 +247,45 @@ async function exerciseBoard(t, source) {
       },
       { settings: { ...practice, practiceMode: 'DOUBLES' }, hits: [[1, 2], [2, 2], [0, 0]], remaining: 3 },
       { settings: { ...practice, practiceMode: 'TRIPLES' }, hits: [[1, 3], [2, 3], [0, 0]], remaining: 3 },
-      { settings: { ...practice, practiceMode: 'X01' }, hits: [[20, 3], [10, 2], [0, 0]], remaining: 221 },
+      {
+        settings: { ...practice, practiceMode: 'X01', startScore: 121 },
+        hits: [[20, 3], [20, 3], [10, 2]], correctedFirst: { segment: 20, multiplier: 1 }, remaining: 21,
+      },
       { settings: { ...practice, practiceMode: 'RANDOM_CHECKOUT' }, hits: [[19, 3], [16, 3], [12, 2]], remaining: 0 },
     ]
 
-    for (const { settings, hits, remaining } of cases) {
+    for (const { settings, hits, remaining, correctedFirst } of cases) {
       state = { running: true, throws: [] }
       const current = await emit('room:create', { name: 'Board player', authToken: login.token, settings })
       const active = snapshotWhere((s) => s.code === current.code && s.room.autodarts.status === 'CONNECTED')
       if (settings.gameType === 'AROUND') await emit('lobby:startGame', { hostSecret: current.hostSecret, startingPlayerIndex: 0 })
       assert.equal((await active).match.status, 'LIVE')
 
-      const ready = snapshotWhere((s) => s.code === current.code && s.room.autodartsPending?.ready)
+      const ready = snapshotWhere((s) => s.code === current.code && s.room.autodartsPending?.darts.length === 3)
       const darts = hits.map(([segment, multiplier]) => ({ segment, multiplier }))
       state = { running: true, throws: darts.map(({ segment, multiplier }) => ({ segmentNumber: segment, multiplier })) }
       const { room: { autodartsPending } } = await ready
       assert.deepEqual(autodartsPending.darts, darts)
-      assert.equal(autodartsPending.reason, remaining === 0 ? 'CHECKOUT' : 'THREE_DARTS')
+      assert.equal(autodartsPending.reason, correctedFirst ? 'BUST' : remaining === 0 ? 'CHECKOUT' : 'THREE_DARTS')
+      if (correctedFirst) darts[0] = correctedFirst
+      const cleared = snapshotWhere((s) => s.code === current.code && s.room.autodartsPending?.boardCleared)
+      state = { running: true, throws: [] }
+      assert.equal((await cleared).room.autodartsPending.id, autodartsPending.id)
       const scored = snapshotWhere((s) => s.code === current.code && s.match.leg.turns.length === 1)
-      await emit('game:submitTurn', { darts: autodartsPending.darts })
+      await emit('game:submitTurn', { darts, autodarts: { captureId: autodartsPending.id, onTakeout: true } })
       assert.equal((await scored).match.leg.players[0].remaining, remaining)
     }
+
+    // A board without a takeout signal can still be scored with the manual button.
+    state = { running: true, throws: [] }
+    const manual = await emit('room:create', { name: 'Board player', authToken: login.token, settings: { ...practice, practiceMode: 'X01' } })
+    await snapshotWhere((s) => s.code === manual.code && s.room.autodarts.status === 'CONNECTED')
+    const manualVisit = snapshotWhere((s) => s.code === manual.code && s.room.autodartsPending?.ready)
+    state = { running: true, throws: [dart, dart, dart] }
+    const manualPending = (await manualVisit).room.autodartsPending
+    const manuallyScored = snapshotWhere((s) => s.code === manual.code && s.match.leg.turns.length === 1)
+    await emit('game:submitTurn', { darts: manualPending.darts, autodarts: { captureId: manualPending.id, onTakeout: false } })
+    assert.equal((await manuallyScored).match.leg.players[0].remaining, 121)
 
     async function boardUpdate(captureId, predicate) {
       const stream = on(socket, 'dailyCheckout:autodartsUpdate', { signal: AbortSignal.timeout(4000) })

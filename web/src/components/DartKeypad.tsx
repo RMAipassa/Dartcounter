@@ -9,11 +9,10 @@ function dartLabel(dart: Dart) {
   return `${dart.multiplier === 3 ? 'T' : dart.multiplier === 2 ? 'D' : ''}${dart.segment}`
 }
 
-export default function DartKeypad({ darts, onChange, revision, reviewDarts }: {
+export default function DartKeypad({ darts, onDartChange, revision }: {
   darts: Dart[]
-  onChange: (darts: Dart[]) => void
+  onDartChange: (index: number, dart: Dart) => void
   revision: number
-  reviewDarts?: Dart[] | null
 }) {
   const [multiplier, setMultiplier] = useState<1 | 2 | 3>(1)
   const [cursor, setCursor] = useState(0)
@@ -21,15 +20,11 @@ export default function DartKeypad({ darts, onChange, revision, reviewDarts }: {
   useEffect(() => {
     setCursor(0)
     setMultiplier(1)
-  }, [revision, reviewDarts])
-
-  function replaceDart(index: number, dart: Dart) {
-    onChange(darts.map((previous, i) => i === index ? dart : previous))
-  }
+  }, [revision])
 
   function record(dart: Dart) {
     if (cursor >= darts.length) return
-    replaceDart(cursor, dart)
+    onDartChange(cursor, dart)
     setCursor(cursor + 1)
     setMultiplier(1)
   }
@@ -57,7 +52,7 @@ export default function DartKeypad({ darts, onChange, revision, reviewDarts }: {
         <button className="btn" type="button" disabled={full} onClick={() => record({ segment: 0, multiplier: 0 })}>Miss</button>
         <button className="btn" type="button" disabled={cursor === 0} onClick={() => {
           const previous = cursor - 1
-          replaceDart(previous, { segment: 0, multiplier: 0 })
+          onDartChange(previous, { segment: 0, multiplier: 0 })
           setCursor(previous)
         }}>Undo dart</button>
       </div>

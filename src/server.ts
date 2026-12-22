@@ -1535,6 +1535,7 @@ const startSchema = z.object({
 const submitTurnSchema = z.object({
   total: z.number().int().min(0).max(180).optional(),
   darts: z.array(dartSchema).min(1).max(3).optional(),
+  autodarts: z.object({ captureId: z.string().min(1).max(64), onTakeout: z.boolean() }).optional(),
 })
 
 const undoSchema = z.object({
@@ -1578,6 +1579,7 @@ const challengeRespondSchema = z.any()
 const roomInviteSchema = z.any()
 
 type PendingAutodartsTurn = {
+  id: string
   playerId: string
   legIndex: number
   turnsInLeg: number
@@ -1660,6 +1662,7 @@ function getAutodartsPendingTurn(roomCode: string) {
   const pending = autodartsPendingTurnByRoomCode.get(roomCode)
   if (!pending) return null
   return {
+    id: pending.id,
     playerId: pending.playerId,
     darts: pending.darts,
     ready: pending.ready,
@@ -2222,8 +2225,6 @@ function submitTurnForCurrentPlayer(args: {
     }
   }
 
-  syncRoomAutodartsBinding(args.roomCode)
-
   return {
     currentPlayerId,
     turnScore: applied.scoreTotal,
@@ -2262,6 +2263,7 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
 
   const nextPending: PendingAutodartsTurn = shouldResetPending
     ? {
+        id: randomId(12),
         playerId: currentPlayerId,
         legIndex: room.match.currentLegIndex,
         turnsInLeg: snap.leg.turns.length,
@@ -2272,7 +2274,8 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
       }
     : pending
 
-  if (nextPending.ready) {
+  // Keep collecting after a predicted bust or checkout in case the player corrects an earlier dart.
+  if (nextPending.boardCleared || nextPending.darts.length >= 3) {
     autodartsPendingTurnByRoomCode.set(event.roomCode, nextPending)
     return {
       accepted: false,
@@ -3374,7 +3377,7 @@ io.on('connection', (socket) => {
 
   socket.on('game:submitTurn', (raw, cb) => {
     try {
-      const { total, darts } = submitTurnSchema.parse(raw)
+      const { total, darts, autodarts: capture } = submitTurnSchema.parse(raw)
       const code = currentRoomCode()
 
       const room = getRoom(code)
@@ -3393,11 +3396,25 @@ io.on('connection', (socket) => {
         })
       }
 
+      if (capture) {
+        const pending = autodartsPendingTurnByRoomCode.get(code)
+        if (pending?.id !== capture.captureId || pending.playerId !== currentPlayerId ||
+            pending.legIndex !== room.match.currentLegIndex || pending.turnsInLeg !== snap.leg.turns.length) {
+          throw new GameRuleError('STALE_AUTODARTS_CAPTURE', 'This Autodarts visit is no longer pending.')
+        }
+        if (capture.onTakeout && !pending.boardCleared) {
+          throw new GameRuleError('AUTODARTS_TAKEOUT_PENDING', 'Remove your darts to score this visit automatically.')
+        }
+        if (!darts || total !== undefined) {
+          throw new GameRuleError('NEED_DARTS', 'Submit the reviewed darts for this Autodarts visit.')
+        }
+      }
+
       const autodartsState = autodarts.getRoomState(code)
       if (autodartsState.status === 'CONNECTED' && typeof total === 'number') {
         throw new GameRuleError(
           'AUTODARTS_PER_DART_ONLY',
-          'Autodarts is connected: submit per-dart turns only (review/correct then submit)',
+          'Autodarts is connected: use per-dart scoring.',
         )
       }
 
