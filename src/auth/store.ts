@@ -16,6 +16,8 @@ type UserRecord = {
   autodartsPassword?: string | null
   autodartsApiBase?: string | null
   autodartsWsBase?: string | null
+  adminRecoveryRequest?: { code: string; expiresAt: number } | null
+  recoveredAdminUntil?: number | null
   createdAt: number
 }
 
@@ -57,6 +59,7 @@ const dataFile = path.join(process.cwd(), 'data', 'auth-store.json')
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14
 const SESSION_TTL_REMEMBER_ME_MS = 1000 * 60 * 60 * 24 * 90
 const PASSWORD_RESET_TTL_MS = 1000 * 60 * 30
+const ADMIN_RECOVERY_TTL_MS = 1000 * 60 * 60 * 24
 
 let db: AuthStoreData = loadDb()
 
@@ -153,6 +156,51 @@ export function getUserByEmail(email: string): PublicUser | null {
   const normalized = email.trim().toLowerCase()
   const user = db.users.find((u) => u.email === normalized)
   return user ? toPublicUser(user) : null
+}
+
+export function getAdminRecovery(userId: string) {
+  const user = db.users.find((u) => u.id === userId)
+  const now = Date.now()
+  const request = user?.adminRecoveryRequest
+  const adminUntil = user?.recoveredAdminUntil
+  return {
+    request: request && request.expiresAt > now ? request : null,
+    adminUntil: adminUntil && adminUntil > now ? adminUntil : null,
+  }
+}
+
+export function requestAdminRecovery(userId: string) {
+  const user = db.users.find((u) => u.id === userId)
+  if (!user) throw new Error('USER_NOT_FOUND')
+  const current = getAdminRecovery(userId)
+  if (current.request || current.adminUntil) return current
+
+  const previous = user.adminRecoveryRequest
+  user.adminRecoveryRequest = { code: randomId(24), expiresAt: Date.now() + ADMIN_RECOVERY_TTL_MS }
+  try {
+    persistDb()
+  } catch (error) {
+    user.adminRecoveryRequest = previous
+    throw error
+  }
+  return getAdminRecovery(userId)
+}
+
+export function approveAdminRecovery(code: string): boolean {
+  const now = Date.now()
+  const user = db.users.find((u) => u.adminRecoveryRequest?.code === code && u.adminRecoveryRequest.expiresAt > now)
+  if (!user) return false
+
+  const previous = { adminRecoveryRequest: user.adminRecoveryRequest, recoveredAdminUntil: user.recoveredAdminUntil }
+  user.adminRecoveryRequest = null
+  user.recoveredAdminUntil = now + ADMIN_RECOVERY_TTL_MS
+  try {
+    persistDb()
+  } catch (error) {
+    Object.assign(user, previous)
+    throw error
+  }
+  return true
 }
 
 export function listFriendState(userId: string): FriendState {

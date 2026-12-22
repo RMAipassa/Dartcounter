@@ -7,6 +7,7 @@ import { SectionPanel, SectionTabs } from '@/components/SectionTabs'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { rememberRoomIdentity } from '@/lib/room-session'
+import AdminRecovery from './AdminRecovery'
 
 type MeUser = {
   id: string
@@ -909,6 +910,7 @@ export default function AccountPage() {
             <button className="btn" aria-pressed={uiDensity === 'compact'} disabled={busy} onClick={() => applyUiDensity('compact')}>Compact</button>
           </div>
         </section>
+        <AdminRecovery key={me.id} serverUrl={serverUrl} />
         <div className="row"><button className="btn" disabled={busy} onClick={logout}>Sign out</button></div>
       </> : (
         <section className="card sectionCard col">

@@ -1,6 +1,7 @@
 import 'dotenv/config'
 import cors from 'cors'
 import express from 'express'
+import fs from 'fs'
 import http from 'http'
 import next from 'next'
 import nodemailer from 'nodemailer'
@@ -10,12 +11,14 @@ import { Server, type Socket } from 'socket.io'
 import { z } from 'zod'
 import { ZodError } from 'zod'
 import {
+  approveAdminRecovery,
   areFriends,
   authenticateUser,
   blockUser,
   createSession,
   createPasswordResetRequest,
   consumePasswordReset,
+  getAdminRecovery,
   getUserById,
   getUserAutodartsCredentials,
   getUserBySessionToken,
@@ -23,6 +26,7 @@ import {
   listFriendState,
   removeFriend,
   registerUser,
+  requestAdminRecovery,
   respondToFriendRequest,
   revokeSession,
   sendFriendRequest,
@@ -124,7 +128,21 @@ function isAdminUser(user: { id: string; email?: string | null } | null | undefi
   if (adminUserIds.has(user.id.toLowerCase())) return true
   const email = (user.email ?? '').toLowerCase()
   if (email && adminEmails.has(email)) return true
-  return false
+  return getAdminRecovery(user.id).adminUntil !== null
+}
+
+function applyDeployedAdminRecovery(): void {
+  const approvalPath = path.join(process.cwd(), 'admin-recovery.json')
+  if (!fs.existsSync(approvalPath)) return
+
+  try {
+    const schema = z.object({ requestCode: z.string().regex(/^[A-Za-z0-9_-]{32}$/) })
+    const { requestCode } = schema.parse(JSON.parse(fs.readFileSync(approvalPath, 'utf8')))
+    // This file is supplied by the deployment, never by an HTTP request.
+    if (approveAdminRecovery(requestCode)) console.log('[auth] Granted temporary administrator access from deployment approval.')
+  } catch {
+    console.warn('[auth] Could not apply admin-recovery.json.')
+  }
 }
 
 function isLocalSettingsRequest(req: express.Request): boolean {
@@ -488,6 +506,31 @@ app.get('/api/auth/me', (req, res) => {
     return
   }
   res.status(200).json({ ok: true, user, isAdmin: isAdminUser(user) })
+})
+
+app.get('/api/auth/admin-recovery', (req, res) => {
+  const user = requireAuthedUser(req)
+  if (!user) {
+    res.status(401).json({ ok: false, message: 'Not authenticated' })
+    return
+  }
+  res.set('Cache-Control', 'no-store').json({ ok: true, isAdmin: isAdminUser(user), ...getAdminRecovery(user.id) })
+})
+
+app.post('/api/auth/admin-recovery', (req, res) => {
+  const user = requireAuthedUser(req)
+  if (!user) {
+    res.status(401).json({ ok: false, message: 'Not authenticated' })
+    return
+  }
+
+  try {
+    const isAdmin = isAdminUser(user)
+    const recovery = isAdmin ? getAdminRecovery(user.id) : requestAdminRecovery(user.id)
+    res.set('Cache-Control', 'no-store').json({ ok: true, isAdmin, ...recovery })
+  } catch {
+    res.status(500).json({ ok: false, message: 'Could not save your admin recovery request.' })
+  }
 })
 
 app.get('/api/friends/me', (req, res) => {
@@ -3431,6 +3474,7 @@ async function startNext() {
 }
 
 async function main() {
+  applyDeployedAdminRecovery()
   restoreRooms(gameSettingsSchema)
   await startNext()
   setInterval(processTournamentNoShowForfeits, 15_000)

@@ -56,6 +56,16 @@ Notes:
 - Requires `git` in PATH and an upstream branch configured.
 - Uses `git pull --ff-only` and will skip updates if the working tree is dirty.
 
+### Recover admin access through a deployment update
+
+If you control the deployed repository but cannot reach the server machine, sign in to the live Dartcounter site and open **Account → Overview → Admin recovery**. Create a request, then include an `admin-recovery.json` file in the next deployment at the repo root:
+
+```json
+{ "requestCode": "<code from the live Dartcounter account>" }
+```
+
+Commit this on the branch that the deployment tracks. On restart, Dartcounter grants 24 hours of admin access to the account that created the matching request on that installation. Requests expire after 24 hours and can be used once. Click **Check access** on the live site after the update, then remove `admin-recovery.json` from the repository. Permanent admin access still uses `ADMIN_USER_IDS` or `ADMIN_EMAILS` on the deployment.
+
 When using the separate web dev server on port 3000, set `NEXT_PUBLIC_SERVER_URL=http://localhost:3001` in `web/.env.local`. Without this setting the client uses the page's origin. See `web/.env.example`.
 
 ## Single-process (one port) hosting

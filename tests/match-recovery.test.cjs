@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
 const { randomBytes } = require('node:crypto')
 const { once } = require('node:events')
-const { mkdtemp, rm } = require('node:fs/promises')
+const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises')
 const { createRequire } = require('node:module')
 const os = require('node:os')
 const path = require('node:path')
@@ -14,7 +14,7 @@ const { io } = createRequire(path.join(root, 'web', 'package.json'))('socket.io-
 async function startServer(cwd) {
   const child = spawn(process.execPath, [path.join(root, 'dist', 'server.js')], {
     cwd,
-    env: { ...process.env, PORT: '0', ENABLE_NEXT: 'false', AUTODARTS_ENABLED: 'false', SMTP_HOST: '' },
+    env: { ...process.env, PORT: '0', ENABLE_NEXT: 'false', AUTODARTS_ENABLED: 'false', SMTP_HOST: '', ADMIN_USER_IDS: '', ADMIN_EMAILS: '' },
   })
   let stdout = ''
   let stderr = ''
@@ -68,6 +68,72 @@ async function eventWithSnapshot(socket, event, payload) {
 const x01 = { gameType: 'X01', startScore: 301, legsToWin: 2, setsEnabled: false, setsToWin: 0, doubleOut: true, doubleIn: false, masterOut: false }
 const around = { gameType: 'AROUND', legsToWin: 2, setsEnabled: false, setsToWin: 0, advanceByMultiplier: false }
 const practice = { gameType: 'PRACTICE', practiceMode: 'X01', startScore: 301, legsToWin: 1, setsEnabled: false, setsToWin: 0 }
+
+test('a deployed recovery grant is temporary, account-specific, and used only once', { timeout: 40_000 }, async () => {
+  const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-admin-recovery-'))
+  let server
+  try {
+    server = await startServer(cwd)
+
+    async function register(email) {
+      const response = await fetch(`${server.url}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password: 'fixture-admin-recovery' }),
+      })
+      assert.equal(response.status, 200)
+      return response.json()
+    }
+
+    async function recovery(token, method = 'GET', body) {
+      const response = await fetch(`${server.url}/api/auth/admin-recovery`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: body && JSON.stringify(body),
+      })
+      assert.equal(response.status, 200)
+      return response.json()
+    }
+
+    const owner = await register('recovery-owner@example.test')
+    const other = await register('recovery-other@example.test')
+    assert.equal((await fetch(`${server.url}/api/auth/admin-recovery`, { method: 'POST' })).status, 401)
+
+    const requested = await recovery(owner.token, 'POST')
+    assert.equal(requested.isAdmin, false)
+    assert.match(requested.request.code, /^[A-Za-z0-9_-]{32}$/)
+    assert.equal((await recovery(owner.token, 'POST')).request.code, requested.request.code)
+    const otherRequest = await recovery(other.token, 'POST', { requestCode: requested.request.code })
+    assert.equal(otherRequest.isAdmin, false)
+    assert.notEqual(otherRequest.request.code, requested.request.code)
+
+    await stopServer(server)
+    await writeFile(path.join(cwd, 'admin-recovery.json'), JSON.stringify({ requestCode: requested.request.code }))
+    server = await startServer(cwd)
+
+    const approved = await recovery(owner.token)
+    assert.equal(approved.isAdmin, true)
+    assert.equal(approved.request, null)
+    assert.ok(approved.adminUntil > Date.now())
+    assert.equal((await recovery(other.token)).isAdmin, false)
+    const boards = await fetch(`${server.url}/api/auth/autodarts-board/requests`, {
+      headers: { authorization: `Bearer ${owner.token}`, 'x-forwarded-host': 'dartcounter.example.test' },
+    })
+    assert.equal(boards.status, 200)
+
+    await stopServer(server)
+    const authFile = path.join(cwd, 'data', 'auth-store.json')
+    const store = JSON.parse(await readFile(authFile, 'utf8'))
+    store.users.find((user) => user.id === owner.user.id).recoveredAdminUntil = Date.now() - 1
+    await writeFile(authFile, JSON.stringify(store))
+    server = await startServer(cwd)
+
+    assert.deepEqual(await recovery(owner.token), { ok: true, isAdmin: false, request: null, adminUntil: null })
+  } finally {
+    await stopServer(server)
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
 
 test('restores matches and controllers after refresh and a forced server restart', { timeout: 40_000 }, async () => {
   const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-recovery-'))
