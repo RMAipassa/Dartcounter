@@ -60,7 +60,7 @@ export default function DailyCheckoutGamePage() {
   const [submitted, setSubmitted] = useState(false)
   const [revision, setRevision] = useState(0)
   const [boardState, setBoardState] = useState<BoardState | null>(null)
-  const [boardVisit, setBoardVisit] = useState<{ count: number; ready: boolean } | null>(null)
+  const [boardVisit, setBoardVisit] = useState<{ count: number; ready: boolean; boardCleared: boolean } | null>(null)
   const boardCaptureRef = useRef<{ darts: Dart[]; ready: boolean } | null>(null)
 
   useEffect(() => {
@@ -89,10 +89,10 @@ export default function DailyCheckoutGamePage() {
     boardCaptureRef.current = capture
     const scoreBeforeVisit = remaining
 
-    function finishCapturedVisit() {
-      if (!capture.darts.length || capture.ready) return
+    function finishCapturedVisit(boardCleared = false) {
+      if (!capture.darts.length || (capture.ready && !boardCleared)) return
       capture.ready = true
-      setBoardVisit({ count: capture.darts.length, ready: true })
+      setBoardVisit({ count: capture.darts.length, ready: true, boardCleared })
     }
 
     function onUpdate(update: BoardUpdate) {
@@ -103,7 +103,7 @@ export default function DailyCheckoutGamePage() {
         return
       }
       if (update.type === 'TAKEOUT') {
-        finishCapturedVisit()
+        finishCapturedVisit(true)
         return
       }
       if (capture.ready) return
@@ -112,7 +112,7 @@ export default function DailyCheckoutGamePage() {
       const applied = applyDailyVisit(scoreBeforeVisit, capture.darts)
       capture.ready = capture.darts.length === 3 || applied.bust || applied.remainingAfter === 0
       setDarts(toEditorDarts(capture.darts))
-      setBoardVisit({ count: capture.darts.length, ready: capture.ready })
+      setBoardVisit({ count: capture.darts.length, ready: capture.ready, boardCleared: false })
     }
 
     async function watchBoard() {
@@ -251,7 +251,8 @@ export default function DailyCheckoutGamePage() {
           <div className="entryDisplay"><span className="entryTitle">Enter visit</span><output className="entryScore">{darts.reduce((sum, dart) => sum + dartPoints(dart), 0)}</output></div>
           {boardState ? <div className="entryNote" role="status">
             {boardState.status === 'CONNECTED'
-              ? boardVisit?.ready ? 'Review captured visit' : boardVisit ? `Autodarts: ${boardVisit.count} of 3 darts captured` : 'Autodarts connected'
+              ? boardVisit?.boardCleared ? 'Darts removed. Review and submit.'
+                : boardVisit?.ready ? 'Review captured visit' : boardVisit ? `Autodarts: ${boardVisit.count} of 3 darts captured` : 'Autodarts connected'
               : boardState.lastError ?? (boardState.status === 'CONNECTING' ? 'Connecting to Autodarts…' : 'Autodarts disconnected')}
           </div> : null}
           <DartKeypad darts={darts} onChange={editDarts} revision={revision} />

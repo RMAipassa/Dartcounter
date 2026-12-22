@@ -1583,6 +1583,7 @@ type PendingAutodartsTurn = {
   turnsInLeg: number
   darts: Dart[]
   ready: boolean
+  boardCleared: boolean
   reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | null
 }
 
@@ -1662,6 +1663,7 @@ function getAutodartsPendingTurn(roomCode: string) {
     playerId: pending.playerId,
     darts: pending.darts,
     ready: pending.ready,
+    boardCleared: pending.boardCleared,
     reason: pending.reason,
   }
 }
@@ -2265,6 +2267,7 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
         turnsInLeg: snap.leg.turns.length,
         darts: [],
         ready: false,
+        boardCleared: false,
         reason: null,
       }
     : pending
@@ -2340,10 +2343,13 @@ autodarts.on('state', ({ roomCode }: { roomCode: string }) => {
 autodarts.on('takeout', ({ roomCode }: { roomCode: string }) => {
   if (emitDailyBoardUpdate(roomCode, { type: 'TAKEOUT' })) return
   const pending = autodartsPendingTurnByRoomCode.get(roomCode)
-  if (!pending || pending.ready) return
+  if (!pending || pending.boardCleared) return
 
-  pending.ready = true
-  pending.reason = 'TAKEOUT'
+  pending.boardCleared = true
+  if (!pending.ready) {
+    pending.ready = true
+    pending.reason = 'TAKEOUT'
+  }
   emitSnapshot(roomCode)
 })
 

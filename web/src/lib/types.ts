@@ -58,7 +58,8 @@ export type AutodartsPendingTurn = {
   playerId: string
   darts: Dart[]
   ready: boolean
-  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | null
+  boardCleared?: boolean
+  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | null
 }
 
 export type LegPlayerSnapshot = {

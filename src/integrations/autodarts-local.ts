@@ -5,6 +5,8 @@ export type BoardInput = Dart | { type: 'TAKEOUT' }
 
 const stateSchema = z.object({
   running: z.boolean(),
+  event: z.string().nullish(),
+  status: z.string().nullish(),
   numThrows: z.number().int().min(0).max(3).optional(),
   throws: z.array(z.unknown()).max(3).nullish(),
 })
@@ -18,7 +20,11 @@ const throwSchema = z.object({
   multiplier: z.number().optional(),
 })
 
-async function readThrows(stateUrl: URL, signal?: AbortSignal): Promise<unknown[]> {
+function boardMarker(value?: string | null): string {
+  return value?.toLowerCase().replace(/[\s_-]/g, '') ?? ''
+}
+
+async function readBoardState(stateUrl: URL, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(2500)
   const response = await fetch(stateUrl, {
     redirect: 'error',
@@ -29,12 +35,16 @@ async function readThrows(stateUrl: URL, signal?: AbortSignal): Promise<unknown[
   if (!result.success) throw new Error('BRIDGE_BOARD_INVALID_STATE')
   const state = result.data
   if (!state.running) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
-  if (!state.throws && state.numThrows !== 0) throw new Error('BRIDGE_BOARD_INVALID_STATE')
-  return state.throws ?? []
+  const event = boardMarker(state.event)
+  const status = boardMarker(state.status)
+  if (!state.throws && state.numThrows !== 0 && event !== 'takeoutfinished' && status !== 'takeoutinprogress') {
+    throw new Error('BRIDGE_BOARD_INVALID_STATE')
+  }
+  return { event, status, throws: state.numThrows === 0 ? [] : state.throws ?? [] }
 }
 
 export async function testLocalBoard(boardUrl: URL): Promise<void> {
-  await readThrows(new URL('/api/state', boardUrl))
+  await readBoardState(new URL('/api/state', boardUrl))
 }
 
 function toDart(raw: unknown): Dart | null {
@@ -60,23 +70,35 @@ export async function watchLocalBoard(
 ): Promise<() => void> {
   const stateUrl = new URL('/api/state', boardUrl)
   const controller = new AbortController()
-  let throwsSeen = (await readThrows(stateUrl, controller.signal)).length
+  let previousState = await readBoardState(stateUrl, controller.signal)
+  let throwsSeen = previousState.throws.length
   // Board Manager retains the previous visit in /api/state until the darts are pulled.
-  let waitingForClear = throwsSeen > 0
+  let resumeOn: 'EMPTY_BOARD' | 'NEXT_THROW' | null = throwsSeen > 0 ? 'EMPTY_BOARD' : null
   let capturedDart = false
   let timer: NodeJS.Timeout
 
   async function poll() {
     try {
-      const throws = await readThrows(stateUrl, controller.signal)
+      const state = await readBoardState(stateUrl, controller.signal)
       if (controller.signal.aborted) return
 
-      if (throws.length === 0) {
+      const { event, status, throws } = state
+      const takeoutFinished =
+        (event === 'takeoutfinished' && previousState.event !== 'takeoutfinished') ||
+        (status === 'throw' && previousState.status === 'takeoutinprogress')
+      const boardEmpty = throws.length === 0 && status !== 'takeoutinprogress' && status !== 'takeout'
+      previousState = state
+
+      if (takeoutFinished || boardEmpty) {
         if (capturedDart) onInput({ type: 'TAKEOUT' })
         throwsSeen = 0
-        waitingForClear = false
         capturedDart = false
-      } else if (!waitingForClear) {
+        // The finish event can still carry darts. Wait for a new throw before reading that list.
+        resumeOn = throws.length === 0 ? null : 'NEXT_THROW'
+      }
+
+      if (resumeOn === 'NEXT_THROW' && event === 'throwdetected') resumeOn = null
+      if (!resumeOn) {
         for (const raw of throws.slice(throwsSeen)) {
           const dart = toDart(raw)
           if (!dart) continue

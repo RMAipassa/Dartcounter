@@ -176,25 +176,41 @@ async function exerciseBoard(t, source) {
   assert.deepEqual(pending.darts, [{ segment: 20, multiplier: 3 }, { segment: 25, multiplier: 2 }])
   assert.equal(pending.ready, false)
 
-  const takeout = snapshotWhere((s) => s.room.autodartsPending?.ready)
-  state = { running: true, status: 'throw', event: 'takeoutFinished', throws: [] }
-  assert.equal((await takeout).room.autodartsPending.reason, 'TAKEOUT')
+  const takeout = snapshotWhere((s) => s.room.autodartsPending?.boardCleared)
+  // The completed event is authoritative even when the previous throws are still listed.
+  state = { ...state, status: 'throw', event: 'takeoutFinished' }
+  const removedPartial = (await takeout).room.autodartsPending
+  assert.equal(removedPartial.ready, true)
+  assert.equal(removedPartial.reason, 'TAKEOUT')
+  assert.deepEqual(removedPartial.darts, pending.darts)
 
   const submitted = snapshotWhere((s) => s.match.leg.turns.length === 1)
   await emit('game:submitTurn', { darts: [...pending.darts, { segment: 0, multiplier: 0 }] })
   assert.equal((await submitted).match.leg.players[0].remaining, 191)
 
   const secondVisit = snapshotWhere((s) => s.room.autodartsPending?.ready)
-  state = { running: true, numThrows: 3, throws: [
+  // Board Manager 2.1 can report the first new dart with the old takeoutFinished event.
+  state = { running: true, status: 'throw', event: 'takeoutFinished', throws: [dart] }
+  await once(board, 'request', { signal: AbortSignal.timeout(3000) })
+  state = { running: true, numThrows: 3, status: 'Takeout', event: 'Throw detected', throws: [
     dart,
     dart,
     { bouncer: true, segment: { number: 0, multiplier: 0 } },
   ] }
   const secondPending = (await secondVisit).room.autodartsPending
   assert.equal(secondPending.reason, 'THREE_DARTS')
+  assert.equal(secondPending.boardCleared, false)
   assert.deepEqual(secondPending.darts, [
     { segment: 20, multiplier: 3 }, { segment: 20, multiplier: 3 }, { segment: 0, multiplier: 0 },
   ])
+
+  const fullTakeout = snapshotWhere((s) => s.room.autodartsPending?.boardCleared)
+  state = { ...state, numThrows: 0, status: 'Takeout in progress', event: 'Takeout started' }
+  await once(board, 'request', { signal: AbortSignal.timeout(3000) })
+  state = { ...state, status: 'Throw', event: 'Takeout finished' }
+  const removedFull = (await fullTakeout).room.autodartsPending
+  assert.equal(removedFull.reason, 'THREE_DARTS')
+  assert.deepEqual(removedFull.darts, secondPending.darts)
 
   if (!bridgeUrl) {
     const replacement = await post(boardSettings, { boardUrl: 'http://127.0.0.1:3180' }, login.token, { 'x-forwarded-host': 'dartcounter.example' })
@@ -262,7 +278,7 @@ async function exerciseBoard(t, source) {
     assert.deepEqual((await dailyDart).dart, { segment: 20, multiplier: 2 })
 
     const dailyTakeout = boardUpdate('day-first-visit', (update) => update.type === 'TAKEOUT')
-    state = { running: true, throws: [] }
+    state = { running: true, status: 'throw', event: 'takeoutFinished' }
     await dailyTakeout
 
     const nextDailyConnection = boardUpdate('day-next-visit', (update) => update.status === 'CONNECTED')
