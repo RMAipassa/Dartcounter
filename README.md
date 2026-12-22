@@ -90,7 +90,7 @@ Run `npm run test:recovery` after installing the server and web dependencies to 
 
 ## Play X01 with a physical Autodarts board
 
-1. In [Autodarts Desktop or Board Manager](https://docs.autodarts.com/getting-started/detection/autodarts-desktop), calibrate your cameras and start detection. Dartcounter uses the local board address, typically `http://127.0.0.1:3180` on the board PC. If Dartcounter runs on another PC on the same network, use the board PC's LAN IP instead. The board's `/api/state` endpoint should show `running: true` and update as you throw.
+1. In [Autodarts Desktop or Board Manager](https://docs.autodarts.com/getting-started/detection/autodarts-desktop), calibrate your cameras and start detection. If Dartcounter runs on the board PC, use `http://127.0.0.1:3180`. If it runs on another machine on the same network, sign in at [play.autodarts.com](https://play.autodarts.com) and open **Profile → Devices → Board Manager** (the square grid icon on your running board). Copy the address shown in the Board Manager tab, up to and including the port, for `BRIDGE_BOARD_URL`. The board's `/api/state` endpoint should show `running: true` and update as you throw.
 2. Set `NEXT_PUBLIC_SERVER_URL=http://localhost:3001` in `web/.env.local` for the split dev servers. From the repo root, start Dartcounter and its bridge in PowerShell:
 
    ```powershell

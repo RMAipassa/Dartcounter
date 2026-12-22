@@ -8,7 +8,7 @@ export default function AutodartsGuidePage() {
 
       <div className="card" style={{ padding: 16 }}>
         <div style={{ fontSize: 16, marginBottom: 8 }}>1) Start detection in Autodarts</div>
-        <div className="help">Calibrate your cameras and start detection in Autodarts Desktop or Board Manager. If it runs on another computer, use that computer&apos;s local network address in place of 127.0.0.1 below.</div>
+        <div className="help">Calibrate your cameras and start detection in Autodarts Desktop or Board Manager. If it runs on another computer on your network, sign in at <a href="https://play.autodarts.com">play.autodarts.com</a>, open Profile → Devices, and click the Board Manager grid icon on your running board. Copy the address shown in the new tab, including the port, into BRIDGE_BOARD_URL below.</div>
       </div>
 
       <div className="card" style={{ padding: 16 }}>
