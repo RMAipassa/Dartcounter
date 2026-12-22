@@ -3,7 +3,7 @@ import express from 'express'
 import { randomBytes } from 'crypto'
 import { z } from 'zod'
 import type { Dart } from '../game/types'
-import { watchLocalBoard, type BoardInput } from './local-board'
+import { watchLocalBoard, type BoardInput } from '../integrations/autodarts-local'
 
 type SessionEvent = BoardInput & { id: string }
 

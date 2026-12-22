@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
 const { on, once } = require('node:events')
-const { mkdtemp, rm } = require('node:fs/promises')
+const { mkdtemp, readFile, rm } = require('node:fs/promises')
 const { createServer } = require('node:http')
 const { createRequire } = require('node:module')
 const os = require('node:os')
@@ -11,7 +11,10 @@ const { test } = require('node:test')
 const root = path.resolve(__dirname, '..')
 const { io } = createRequire(path.join(root, 'web', 'package.json'))('socket.io-client')
 
-test('captures a real-board visit without replaying darts already in the board', { timeout: 15_000 }, async (t) => {
+test('captures real-board visits through an external bridge', { timeout: 15_000 }, (t) => exerciseBoard(t, 'bridge'))
+test('saves, tests, and uses a Board Manager address without a bridge', { timeout: 15_000 }, (t) => exerciseBoard(t, 'settings'))
+
+async function exerciseBoard(t, source) {
   const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-autodarts-'))
   const processes = []
   let board
@@ -52,34 +55,61 @@ test('captures a real-board visit without replaying darts already in the board',
   }).listen(0, '127.0.0.1')
   await once(board, 'listening')
 
-  const bridgeUrl = await start('bridge/autodarts-bridge.js', {
-    BRIDGE_PORT: '0',
-    BRIDGE_HOST: '127.0.0.1',
-    BRIDGE_TOKEN: '',
-    BRIDGE_MODE: 'REAL',
-    BRIDGE_BOARD_URL: `http://127.0.0.1:${board.address().port}`,
-    BRIDGE_BOARD_ID: 'local-board',
-    BRIDGE_BOARD_KEY: 'test-pairing-key',
-  })
+  const boardUrl = `http://127.0.0.1:${board.address().port}`
+  const bridgeUrl = source === 'bridge'
+    ? await start('bridge/autodarts-bridge.js', {
+        BRIDGE_PORT: '0',
+        BRIDGE_HOST: '127.0.0.1',
+        BRIDGE_TOKEN: '',
+        BRIDGE_MODE: 'REAL',
+        BRIDGE_BOARD_URL: boardUrl,
+        BRIDGE_BOARD_ID: 'local-board',
+        BRIDGE_BOARD_KEY: 'test-pairing-key',
+      })
+    : null
   const serverUrl = await start('server.js', {
-    PORT: '0', ENABLE_NEXT: 'false', SMTP_HOST: '', AUTODARTS_ENABLED: 'true', AUTODARTS_MODE: 'REAL',
-    AUTODARTS_BRIDGE_BASE: bridgeUrl, AUTODARTS_BRIDGE_TOKEN: '', AUTODARTS_BRIDGE_POLL_MS: '50',
+    PORT: '0', ENABLE_NEXT: 'false', SMTP_HOST: '', ADMIN_USER_IDS: '', ADMIN_EMAILS: '',
+    AUTODARTS_ENABLED: 'true', AUTODARTS_MODE: bridgeUrl ? 'REAL' : 'MOCK',
+    AUTODARTS_BRIDGE_BASE: bridgeUrl ?? 'http://127.0.0.1:1', AUTODARTS_BRIDGE_TOKEN: '', AUTODARTS_BRIDGE_POLL_MS: '50',
   })
 
-  async function post(url, body, token) {
-    const headers = { 'content-type': 'application/json' }
+  async function post(url, body, token, additionalHeaders) {
+    const headers = { 'content-type': 'application/json', ...additionalHeaders }
     if (token) headers.authorization = `Bearer ${token}`
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })
     return response.json()
   }
 
-  const rejected = await post(`${bridgeUrl}/api/session/connect`, { deviceId: 'local-board', token: 'wrong-key' })
-  assert.equal(rejected.message, 'BRIDGE_BOARD_PAIRING_MISMATCH')
-
   const login = await post(`${serverUrl}/api/auth/register`, { email: 'player@example.test', password: 'autodarts-test-01' })
   assert.equal(login.ok, true)
-  assert.equal((await post(`${serverUrl}/api/auth/autodarts`, { deviceId: 'local-board' }, login.token)).ok, true)
-  assert.equal((await post(`${serverUrl}/api/auth/autodarts-credentials`, { token: 'test-pairing-key' }, login.token)).ok, true)
+  const boardSettings = `${serverUrl}/api/auth/autodarts-board`
+  if (bridgeUrl) {
+    const rejected = await post(`${bridgeUrl}/api/session/connect`, { deviceId: 'local-board', token: 'wrong-key' })
+    assert.equal(rejected.message, 'BRIDGE_BOARD_PAIRING_MISMATCH')
+    assert.equal((await post(`${serverUrl}/api/auth/autodarts`, { deviceId: 'local-board' }, login.token)).ok, true)
+    assert.equal((await post(`${serverUrl}/api/auth/autodarts-credentials`, { token: 'test-pairing-key' }, login.token)).ok, true)
+  } else {
+    assert.equal((await post(boardSettings, { boardUrl })).message, 'Not authenticated')
+    const forwarded = await post(boardSettings, { boardUrl }, login.token, { 'x-forwarded-host': 'dartcounter.example' })
+    assert.equal(forwarded.ok, false)
+    assert.match(forwarded.message, /localhost/)
+    assert.equal((await post(boardSettings, { boardUrl: 'file:///tmp/board' }, login.token)).ok, false)
+
+    const saved = await post(boardSettings, { boardUrl: `${boardUrl}/` }, login.token, { origin: 'http://localhost:3000' })
+    assert.equal(saved.ok, true, saved.message)
+    assert.equal(saved.user.autodartsBoardUrl, boardUrl)
+    assert.equal(saved.user.autodartsDeviceId, null)
+    assert.equal(saved.user.hasAutodartsCredentials, false)
+    const stored = JSON.parse(await readFile(path.join(cwd, 'data', 'auth-store.json'), 'utf8'))
+    assert.equal(stored.users[0].autodartsBoardUrl, boardUrl)
+
+    state.running = false
+    const stopped = await post(`${boardSettings}/test`, {}, login.token)
+    assert.equal(stopped.ok, false)
+    assert.match(stopped.message, /Start detection/)
+    state.running = true
+    assert.equal((await post(`${boardSettings}/test`, {}, login.token)).ok, true)
+  }
 
   socket = io(serverUrl, { transports: ['websocket'], reconnection: false })
   await once(socket, 'connect', { signal: AbortSignal.timeout(3000) })
@@ -106,7 +136,7 @@ test('captures a real-board visit without replaying darts already in the board',
   assert.equal((await connected).room.autodartsPending, null)
 
   state = { running: true, numThrows: 0 }
-  // Wait for the bridge to observe the empty board before the new visit.
+  // Wait for Dartcounter's board reader to observe the empty board.
   await once(board, 'request', { signal: AbortSignal.timeout(3000) })
   const captured = snapshotWhere((s) => s.room.autodartsPending?.darts.length === 2)
   state = { running: true, status: 'throw', event: 'throwDetected', throws: [
@@ -136,4 +166,11 @@ test('captures a real-board visit without replaying darts already in the board',
   assert.deepEqual(secondPending.darts, [
     { segment: 20, multiplier: 3 }, { segment: 20, multiplier: 3 }, { segment: 0, multiplier: 0 },
   ])
-})
+
+  if (!bridgeUrl) {
+    const disconnected = snapshotWhere((s) => s.room.autodarts.status === 'DISCONNECTED')
+    const removed = await post(boardSettings, { boardUrl: null }, login.token)
+    assert.equal(removed.user.autodartsBoardUrl, null)
+    assert.equal((await disconnected).room.autodartsPending, null)
+  }
+}

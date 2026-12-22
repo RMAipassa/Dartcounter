@@ -25,6 +25,7 @@ import {
   respondToFriendRequest,
   revokeSession,
   sendFriendRequest,
+  setUserAutodartsBoardUrl,
   setUserAutodartsCredentials,
   setUserAutodartsDevice,
 } from './auth/store'
@@ -65,6 +66,7 @@ import type { AroundSettings, Dart, GameSettings, PracticeSettings, TurnInput, T
 import { computeAroundLegSnapshot, validateAroundSettings } from './game/around'
 import { applyPracticeTurn, computePracticeLegSnapshot, validatePracticeSettings } from './game/practice'
 import { AutodartsService } from './integrations/autodarts'
+import { testLocalBoard } from './integrations/autodarts-local'
 import type { AutodartsDartEvent } from './integrations/autodarts'
 import type { AutodartsRuntimeMode } from './integrations/autodarts'
 import { applyX01Turn, computeMatchSnapshot, totalTurnsInMatch, validateX01Settings } from './game/x01'
@@ -79,6 +81,7 @@ import {
   getClient,
   getRoom,
   isRoomEmpty,
+  listLiveX01RoomsForUser,
   listPublicRooms,
   listMyOpenMatches,
   persistRoom,
@@ -121,6 +124,24 @@ function isAdminUser(user: { id: string; email?: string | null } | null | undefi
   const email = (user.email ?? '').toLowerCase()
   if (email && adminEmails.has(email)) return true
   return false
+}
+
+function isLocalSettingsRequest(req: express.Request): boolean {
+  const loopbackAddresses = ['127.0.0.1', '::1', '::ffff:127.0.0.1']
+  const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
+  if (!loopbackAddresses.includes(req.socket.remoteAddress ?? '') || !loopbackHost.test(req.headers.host ?? '')) {
+    return false
+  }
+  // A tunnel or reverse proxy can connect to Dartcounter over loopback.
+  const forwardedHeaders = ['forwarded', 'via', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip']
+  if (Object.keys(req.headers).some((header) => header.startsWith('x-forwarded-') || forwardedHeaders.includes(header))) {
+    return false
+  }
+  const origin = req.headers.origin
+  if (!origin) return true
+  if (!URL.canParse(origin)) return false
+  const url = new URL(origin)
+  return (url.protocol === 'http:' || url.protocol === 'https:') && loopbackHost.test(url.host)
 }
 
 const smtpHost = process.env.SMTP_HOST?.trim() || ''
@@ -282,6 +303,10 @@ const resetPasswordSchema = z.object({
 
 const updateAutodartsDeviceSchema = z.object({
   deviceId: z.string().trim().min(1).max(96).nullable().optional(),
+})
+
+const updateAutodartsBoardUrlSchema = z.object({
+  boardUrl: z.string().trim().min(1).max(2048).nullable(),
 })
 
 const updateAutodartsCredentialsSchema = z.object({
@@ -681,6 +706,84 @@ app.post('/api/auth/autodarts-credentials', (req, res) => {
     res.status(200).json({ ok: true, user: updated })
   } catch {
     res.status(400).json({ ok: false, message: 'Invalid autodarts credentials request' })
+  }
+})
+
+app.post('/api/auth/autodarts-board', (req, res) => {
+  const user = requireAuthedUser(req)
+  if (!user) {
+    res.status(401).json({ ok: false, message: 'Not authenticated' })
+    return
+  }
+
+  const parsed = updateAutodartsBoardUrlSchema.safeParse(req.body)
+  if (!parsed.success) {
+    res.status(400).json({ ok: false, message: 'Enter the Board Manager address.' })
+    return
+  }
+
+  let boardUrl: string | null = null
+  if (parsed.data.boardUrl !== null) {
+    if (!isAdminUser(user) && !isLocalSettingsRequest(req)) {
+      res.status(403).json({ ok: false, message: 'To save a board address, open Dartcounter on its host using localhost, or sign in as a server admin.' })
+      return
+    }
+
+    const url = URL.canParse(parsed.data.boardUrl) ? new URL(parsed.data.boardUrl) : null
+    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
+      res.status(400).json({ ok: false, message: 'Enter a Board Manager address starting with http:// or https://, without a username or password.' })
+      return
+    }
+    boardUrl = url.origin
+  }
+
+  let updated
+  try {
+    updated = setUserAutodartsBoardUrl(user.id, boardUrl)
+  } catch {
+    res.status(500).json({ ok: false, message: 'Could not save your board address.' })
+    return
+  }
+  if (!updated) {
+    res.status(404).json({ ok: false, message: 'User not found' })
+    return
+  }
+
+  if (user.autodartsBoardUrl !== boardUrl) {
+    for (const room of listLiveX01RoomsForUser(user.id)) {
+      syncRoomAutodartsBinding(room.code)
+      emitSnapshot(room.code)
+    }
+  }
+  res.json({ ok: true, user: updated })
+})
+
+app.post('/api/auth/autodarts-board/test', async (req, res) => {
+  const user = requireAuthedUser(req)
+  if (!user) {
+    res.status(401).json({ ok: false, message: 'Not authenticated' })
+    return
+  }
+  if (!user.autodartsBoardUrl) {
+    res.status(400).json({ ok: false, message: 'Save a Board Manager address first.' })
+    return
+  }
+  if (!autodarts.isEnabled()) {
+    res.status(503).json({ ok: false, message: 'Autodarts is disabled on this server.' })
+    return
+  }
+
+  try {
+    await testLocalBoard(new URL(user.autodartsBoardUrl))
+    res.json({ ok: true, message: 'Board Manager is reachable and dart detection is running.' })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : ''
+    const message = reason === 'BRIDGE_BOARD_DETECTION_STOPPED'
+      ? 'Board Manager is reachable. Start detection in Autodarts and try again.'
+      : reason === 'BRIDGE_BOARD_UNREACHABLE'
+        ? 'Dartcounter could not reach Board Manager. Check the address and that the board is on a network the server can reach.'
+        : 'No Autodarts board state was returned. Check that the address opens Board Manager.'
+    res.status(502).json({ ok: false, message })
   }
 })
 
@@ -1749,7 +1852,7 @@ function emitSnapshot(code: string) {
     matchSnapshot.leg.currentPlayerIndex >= 0 ? matchSnapshot.players[matchSnapshot.leg.currentPlayerIndex]?.id ?? null : null
   const currentPlayerName = currentPlayerId ? matchSnapshot.players.find((p) => p.id === currentPlayerId)?.name ?? null : null
   const currentPlayerUserId = currentPlayerId ? room.playerUserIdByPlayerId[currentPlayerId] ?? null : null
-  const currentPlayerDeviceId = currentPlayerUserId ? getUserById(currentPlayerUserId)?.autodartsDeviceId?.trim() ?? null : null
+  const currentPlayerUser = currentPlayerUserId ? getUserById(currentPlayerUserId) : null
 
   io.to(roomChannel(code)).emit('room:snapshot', {
     code: room.code,
@@ -1774,7 +1877,7 @@ function emitSnapshot(code: string) {
         currentPlayerId,
         currentPlayerName,
         currentPlayerUserId,
-        missingPersonalDevice: Boolean(currentPlayerUserId) && !currentPlayerDeviceId,
+        missingPersonalDevice: Boolean(currentPlayerUserId) && !currentPlayerUser?.autodartsBoardUrl && !currentPlayerUser?.autodartsDeviceId?.trim(),
         boundUserId: room.autodartsBoundUserId,
         boundDeviceId: autodartsState.deviceId,
         runtimeMode: autodartsState.runtimeMode,
@@ -1833,8 +1936,8 @@ function syncRoomAutodartsBinding(roomCode: string): void {
 
   const userId = room.playerUserIdByPlayerId[currentPlayerId]
   const user = userId ? getUserById(userId) : null
-  const creds = userId ? getUserAutodartsCredentials(userId) : null
-  const deviceId = user?.autodartsDeviceId?.trim()
+  const localBoardUrl = user?.autodartsBoardUrl ?? undefined
+  const deviceId = localBoardUrl ? 'local-board' : user?.autodartsDeviceId?.trim()
 
   if (!userId || !deviceId) {
     room.autodartsBoundUserId = null
@@ -1842,14 +1945,16 @@ function syncRoomAutodartsBinding(roomCode: string): void {
     return
   }
 
-  if (room.autodartsBoundUserId === userId && state.deviceId === deviceId && state.status !== 'DISCONNECTED') {
+  if (room.autodartsBoundUserId === userId && autodarts.isBoundToBoard(roomCode, deviceId, localBoardUrl)) {
     return
   }
 
+  const creds = localBoardUrl ? undefined : getUserAutodartsCredentials(userId)
   room.autodartsBoundUserId = userId
   autodarts.bindRoom({
     roomCode,
     deviceId,
+    localBoardUrl,
     runtimeMode: 'REAL',
     mockMode: 'MANUAL',
     realAuth: {

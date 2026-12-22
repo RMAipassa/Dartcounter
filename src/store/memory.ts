@@ -170,6 +170,15 @@ export function getRoom(code: RoomCode): RoomState {
   return room
 }
 
+export function listLiveX01RoomsForUser(userId: string): RoomState[] {
+  return [...rooms.values()].filter((room) =>
+    room.match.status === 'LIVE' &&
+    room.match.settings.gameType === 'X01' &&
+    room.clients.size > 0 &&
+    Object.values(room.playerUserIdByPlayerId).includes(userId),
+  )
+}
+
 export function canHostRoom(room: RoomState, userId?: string, hostSecret?: string) {
   return Boolean((userId && room.hostUserId === userId) || (hostSecret && room.hostSecret === hostSecret))
 }

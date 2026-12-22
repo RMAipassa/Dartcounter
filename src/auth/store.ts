@@ -9,6 +9,7 @@ type UserRecord = {
   passwordSalt: string
   passwordHash: string
   autodartsDeviceId?: string | null
+  autodartsBoardUrl?: string | null
   autodartsToken?: string | null
   autodartsEmail?: string | null
   autodartsPassword?: string | null
@@ -63,6 +64,7 @@ export type PublicUser = {
   email: string
   displayName: string
   autodartsDeviceId: string | null
+  autodartsBoardUrl: string | null
   hasAutodartsCredentials: boolean
   autodartsApiBase: string | null
   autodartsWsBase: string | null
@@ -291,6 +293,21 @@ export function setUserAutodartsDevice(args: { userId: string; deviceId: string 
   return toPublicUser(user)
 }
 
+export function setUserAutodartsBoardUrl(userId: string, boardUrl: string | null): PublicUser | null {
+  const user = db.users.find((u) => u.id === userId)
+  if (!user) return null
+
+  const previous = user.autodartsBoardUrl
+  user.autodartsBoardUrl = boardUrl
+  try {
+    persistDb()
+  } catch (error) {
+    user.autodartsBoardUrl = previous
+    throw error
+  }
+  return toPublicUser(user)
+}
+
 export function setUserAutodartsCredentials(args: {
   userId: string
   token?: string | null
@@ -402,6 +419,7 @@ function toPublicUser(u: UserRecord): PublicUser {
     email: u.email,
     displayName: u.displayName,
     autodartsDeviceId: u.autodartsDeviceId ?? null,
+    autodartsBoardUrl: u.autodartsBoardUrl ?? null,
     hasAutodartsCredentials: Boolean(
       (u.autodartsToken && u.autodartsToken.trim()) ||
         (u.autodartsEmail && u.autodartsEmail.trim() && u.autodartsPassword && u.autodartsPassword.trim()),

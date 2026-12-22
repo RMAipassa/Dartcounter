@@ -90,26 +90,15 @@ Run `npm run test:recovery` after installing the server and web dependencies to 
 
 ## Play X01 with a physical Autodarts board
 
-1. In [Autodarts Desktop or Board Manager](https://docs.autodarts.com/getting-started/detection/autodarts-desktop), calibrate your cameras and start detection. If Dartcounter runs on the board PC, use `http://127.0.0.1:3180`. If it runs on another machine on the same network, sign in at [play.autodarts.com](https://play.autodarts.com) and open **Profile → Devices → Board Manager** (the square grid icon on your running board). Copy the address shown in the Board Manager tab, up to and including the port, for `BRIDGE_BOARD_URL`. The board's `/api/state` endpoint should show `running: true` and update as you throw.
-2. Set `NEXT_PUBLIC_SERVER_URL=http://localhost:3001` in `web/.env.local` for the split dev servers. From the repo root, start Dartcounter and its bridge in PowerShell:
+1. In [Autodarts Desktop or Board Manager](https://docs.autodarts.com/getting-started/detection/autodarts-desktop), calibrate your cameras and start detection. To find the address, sign in at [play.autodarts.com](https://play.autodarts.com) and open **Profile → Devices → Board Manager** (the grid icon on your running board). Copy the address from the Board Manager tab, including the port. If both apps run on the same machine, you can use `http://127.0.0.1:3180`.
+2. Sign in to Dartcounter and open **Account → Boards** (`/account#boards`). Paste the **Board Manager address**, click **Save board**, then **Test connection**. Dartcounter must be able to reach that address. To save an address, open Dartcounter on its host using `localhost` (e.g. `http://localhost:7777/account#boards` with the Windows production launcher), or sign in as a server admin. Once saved, the settings work with your usual Dartcounter URL.
+3. Start an X01 match as the signed-in player. Once the game shows **Autodarts connected**, throw your visit. Remove your darts, review or correct the captured visit, then click **Score** before throwing the next visit. If the board misses a dart entirely, removing the detected darts opens the partial visit for editing. Use one live Dartcounter match per physical board and leave any Autodarts match closed while testing.
 
-   ```powershell
-   $env:ENABLE_NEXT = 'false'
-   $env:AUTODARTS_MODE = 'REAL'
-   $env:BRIDGE_MODE = 'REAL'
-   $env:BRIDGE_BOARD_URL = 'http://127.0.0.1:3180'
-   $env:BRIDGE_BOARD_KEY = [guid]::NewGuid().ToString('N')
-   Write-Output $env:BRIDGE_BOARD_KEY
-   npm run dev:all:bridge
-   ```
-
-   To keep the same pairing after a restart, save the Autodarts and bridge settings, including the generated key, in the root `.env` file. For single-port production hosting, leave `ENABLE_NEXT` enabled and start `npm run start:bridge` alongside the app after building.
-3. Sign in to [Dartcounter → Account → Boards](http://localhost:3000/account#boards). Save `local-board` as the **Board ID** (or the value of `BRIDGE_BOARD_ID` if you set one). Under **Advanced Autodarts credentials**, paste the generated pairing key into **Access token** and click **Save credentials**. This key is for Dartcounter; your Autodarts login stays in Autodarts Desktop.
-4. Start an X01 match as the signed-in player. Once the game shows **Autodarts connected**, throw your visit. Remove your darts, review or correct the captured visit, then click **Score** before throwing the next visit. If the board misses a dart entirely, removing the detected darts opens the partial visit for editing. Use one live Dartcounter match per physical board and leave any Autodarts match closed while testing.
-
-The included bridge reads the local detection feed and listens on `127.0.0.1:6876` in real mode. It handles one configured board; `darts-caller` is optional and is not needed for capture.
+The board address is saved with your Dartcounter account. This setup runs in Dartcounter and needs no environment settings, separate bridge, pairing key or Autodarts credentials.
 
 ### Autodarts configuration and bridge contract
+
+These settings are for external bridges and mock testing. If you have an existing external bridge, its board ID and credentials are available under **External Autodarts bridge** in **Account → Boards**. An address saved in **Board Manager address** takes precedence.
 
 - Toggle support with `AUTODARTS_ENABLED` (defaults to enabled unless set to `false`).
 - Choose adapter mode with `AUTODARTS_MODE` (`MOCK` default, `REAL` uses a bridge).
@@ -126,6 +115,7 @@ The included bridge reads the local detection feed and listens on `127.0.0.1:687
 - Included reference bridge scripts:
   - `npm run dev:bridge`
   - `npm run start:bridge`
+  - The included bridge's `REAL` mode uses `BRIDGE_BOARD_URL` (default: `http://127.0.0.1:3180`), `BRIDGE_BOARD_ID` (default: `local-board`), and a private `BRIDGE_BOARD_KEY`. Save that ID and key as the account's bridge board ID and access token.
 - Health endpoint: `GET /api/autodarts/status`.
 - Socket events:
   - `lobby:autodartsBindDevice` (`hostSecret`, `deviceId`, optional `mockMode` = `MANUAL` | `AUTO`) (MOCK mode only)
@@ -230,6 +220,8 @@ Basic account auth is now available with persistent local storage in `data/auth-
   - `POST /api/auth/forgot-password` (`email`)
   - `POST /api/auth/reset-password` (`token`, `newPassword`)
   - `GET /api/auth/me` (`Authorization: Bearer <token>`)
+  - `POST /api/auth/autodarts-board` (`Authorization: Bearer <token>`, body: `{ boardUrl: string | null }`)
+  - `POST /api/auth/autodarts-board/test` (`Authorization: Bearer <token>`, tests the saved address)
   - `POST /api/auth/autodarts` (`Authorization: Bearer <token>`, body: `{ deviceId: string | null }`)
   - `POST /api/auth/autodarts-credentials` (`Authorization: Bearer <token>`, body supports `{ token }` or `{ email, password }`, optional `{ apiBase, wsBase }`, or `{ clear: true }`)
 - Web account page: `/account`

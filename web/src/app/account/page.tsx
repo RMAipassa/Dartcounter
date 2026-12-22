@@ -13,6 +13,7 @@ type MeUser = {
   email: string
   displayName: string
   autodartsDeviceId: string | null
+  autodartsBoardUrl: string | null
   hasAutodartsCredentials: boolean
   autodartsApiBase: string | null
   autodartsWsBase: string | null
@@ -212,6 +213,8 @@ export default function AccountPage() {
   const [stats, setStats] = useState<MeStats | null>(null)
   const [records, setRecords] = useState<GlobalRecords | null>(null)
   const [autodartsDeviceIdInput, setAutodartsDeviceIdInput] = useState('')
+  const [autodartsBoardUrlInput, setAutodartsBoardUrlInput] = useState('')
+  const [boardFeedback, setBoardFeedback] = useState<{ message: string; error: boolean } | null>(null)
   const [autodartsTokenInput, setAutodartsTokenInput] = useState('')
   const [autodartsEmailInput, setAutodartsEmailInput] = useState('')
   const [autodartsPasswordInput, setAutodartsPasswordInput] = useState('')
@@ -253,12 +256,12 @@ export default function AccountPage() {
   useEffect(() => {
     void refreshMe(serverUrl, setMe, setStats)
     void refreshGlobalRecords(serverUrl, setRecords)
-    void refreshBridgeHealth(serverUrl, setBridgeHealth)
   }, [serverUrl])
 
   useEffect(() => {
     if (!me) return
     setAutodartsDeviceIdInput(me.autodartsDeviceId ?? '')
+    setAutodartsBoardUrlInput(me.autodartsBoardUrl ?? '')
     setAutodartsApiBaseInput(me.autodartsApiBase ?? '')
     setAutodartsWsBaseInput(me.autodartsWsBase ?? '')
   }, [me])
@@ -425,6 +428,8 @@ export default function AccountPage() {
       setMe(null)
       setStats(null)
       setAutodartsDeviceIdInput('')
+      setAutodartsBoardUrlInput('')
+      setBoardFeedback(null)
       setAutodartsTokenInput('')
       setAutodartsEmailInput('')
       setAutodartsPasswordInput('')
@@ -570,6 +575,32 @@ export default function AccountPage() {
     }
   }
 
+  async function configureLocalBoard(action: 'save' | 'remove' | 'test') {
+    setBoardFeedback(null)
+    setBusy(true)
+    try {
+      const token = localStorage.getItem('dc_authToken')
+      if (!token) throw new Error('Not signed in')
+
+      const isTest = action === 'test'
+      const res = await fetch(`${serverUrl}/api/auth/autodarts-board${isTest ? '/test' : ''}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: isTest ? undefined : JSON.stringify({ boardUrl: action === 'remove' ? null : autodartsBoardUrlInput.trim() }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok) throw new Error(data?.message ?? 'Could not update your Autodarts board.')
+
+      if (data.user) setMe(data.user)
+      const message = data.message ?? (action === 'remove' ? 'Board address removed.' : 'Board address saved.')
+      setBoardFeedback({ message, error: false })
+    } catch (error) {
+      setBoardFeedback({ message: error instanceof Error ? error.message : String(error), error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function saveAutodartsDevice() {
     setError(null)
     setBusy(true)
@@ -677,21 +708,40 @@ export default function AccountPage() {
 
       <SectionPanel group="account" id="boards" active={currentSection}>
         <section className="card sectionCard col">
-          <div className="row spread"><h2 className="sectionTitle">Your Autodarts board</h2><span className="pill">{me?.autodartsDeviceId ? 'Board saved' : 'No board linked'}</span></div>
+          <div className="row spread"><h2 className="sectionTitle">Your Autodarts board</h2><span className="pill">{me?.autodartsBoardUrl || me?.autodartsDeviceId ? 'Board saved' : 'No board linked'}</span></div>
           {me ? <>
-            <label className="settingsField">Board ID
+            <label className="settingsField">Board Manager address
+              <input
+                className="input"
+                type="url"
+                value={autodartsBoardUrlInput}
+                onChange={(e) => {
+                  setAutodartsBoardUrlInput(e.target.value)
+                  setBoardFeedback(null)
+                }}
+                placeholder="http://192.168.1.50:3180"
+              />
+            </label>
+            <p className="help sectionMuted">Paste the address from Autodarts Board Manager. Dartcounter connects to it when it’s your turn in X01.</p>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              <button className="btn btnPrimary" disabled={busy || !autodartsBoardUrlInput.trim()} onClick={() => void configureLocalBoard('save')}>Save board</button>
+              <button className="btn" disabled={busy || !me.autodartsBoardUrl || autodartsBoardUrlInput.trim() !== me.autodartsBoardUrl} onClick={() => void configureLocalBoard('test')}>Test connection</button>
+              {me.autodartsBoardUrl ? <button className="btn" disabled={busy} onClick={() => void configureLocalBoard('remove')}>Remove address</button> : null}
+              <Link className="btn" href="/autodarts">Setup guide</Link>
+            </div>
+            {boardFeedback ? <p className={boardFeedback.error ? 'formError' : 'help'} role={boardFeedback.error ? 'alert' : 'status'}>{boardFeedback.message}</p> : null}
+          </> : <><p className="help sectionMuted">Sign in to link a personal board.</p><div className="row"><button className="btn btnPrimary" onClick={() => selectSection('overview')}>Sign in</button><Link className="btn" href="/autodarts">Setup guide</Link></div></>}
+        </section>
+        {me ? <details className="card sectionCard sectionFold"><summary>External Autodarts bridge</summary><div className="col">
+              <label className="settingsField">Board ID
               <input
                 className="input"
                 value={autodartsDeviceIdInput}
                 onChange={(e) => setAutodartsDeviceIdInput(e.target.value)}
                 placeholder="e.g. local-board"
               />
-            </label>
-            <p className="help sectionMuted">Your board connects automatically when it’s your turn to throw.</p>
-            <div className="row"><button className="btn btnPrimary" disabled={busy} onClick={saveAutodartsDevice}>Save board</button><Link className="btn" href="/autodarts">Setup guide</Link></div>
-          </> : <><p className="help sectionMuted">Sign in to link a personal board.</p><div className="row"><button className="btn btnPrimary" onClick={() => selectSection('overview')}>Sign in</button><Link className="btn" href="/autodarts">Setup guide</Link></div></>}
-        </section>
-        {me ? <details className="card sectionCard sectionFold"><summary>Advanced Autodarts credentials</summary><div className="col">
+              </label>
+              <div className="row"><button className="btn" disabled={busy} onClick={saveAutodartsDevice}>Save board ID</button></div>
               <label className="settingsField">Access token
               <input
                 className="input"
@@ -746,9 +796,9 @@ export default function AccountPage() {
                 </button>
                 <span className="pill">Saved: {me.hasAutodartsCredentials ? 'yes' : 'no'}</span>
               </div>
-              <div className="help">Credentials are stored on this server and used for your personal board binding.</div>
+              <div className="help">These settings are used when you have an external bridge and no Board Manager address saved above.</div>
         </div></details> : null}
-        <details className="card sectionCard sectionFold"><summary>Bridge diagnostics</summary>
+        <details className="card sectionCard sectionFold"><summary>External bridge diagnostics</summary>
           <div className="col">
             <div className="row"><button className="btn" disabled={busy} onClick={() => void refreshBridgeHealth(serverUrl, setBridgeHealth)}>Refresh bridge</button></div>
             {bridgeHealth ? <div className="row">

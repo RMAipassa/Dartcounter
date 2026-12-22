@@ -18,10 +18,11 @@ const throwSchema = z.object({
   multiplier: z.number().optional(),
 })
 
-async function readThrows(stateUrl: URL, signal: AbortSignal): Promise<unknown[]> {
+async function readThrows(stateUrl: URL, signal?: AbortSignal): Promise<unknown[]> {
+  const timeout = AbortSignal.timeout(2500)
   const response = await fetch(stateUrl, {
     redirect: 'error',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }).catch(() => { throw new Error('BRIDGE_BOARD_UNREACHABLE') })
   if (!response.ok) throw new Error('BRIDGE_BOARD_STATE_UNAVAILABLE')
   const result = stateSchema.safeParse(await response.json().catch(() => null))
@@ -30,6 +31,10 @@ async function readThrows(stateUrl: URL, signal: AbortSignal): Promise<unknown[]
   if (!state.running) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
   if (!state.throws && state.numThrows !== 0) throw new Error('BRIDGE_BOARD_INVALID_STATE')
   return state.throws ?? []
+}
+
+export async function testLocalBoard(boardUrl: URL): Promise<void> {
+  await readThrows(new URL('/api/state', boardUrl))
 }
 
 function toDart(raw: unknown): Dart | null {

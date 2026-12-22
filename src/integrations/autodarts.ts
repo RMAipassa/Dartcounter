@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events'
 import type { Dart } from '../game/types'
+import { watchLocalBoard } from './autodarts-local'
 
 export type AutodartsMockMode = 'MANUAL' | 'AUTO'
 export type AutodartsRuntimeMode = 'MOCK' | 'REAL'
@@ -54,6 +55,7 @@ type MockAdapterOptions = {
 type RealAdapterOptions = {
   enabled: boolean
   connectDelayMs: number
+  localBoardUrl?: string
   bridgeBase: string
   bridgeToken?: string
   pollIntervalMs?: number
@@ -84,6 +86,7 @@ type AutodartsServiceOptions = {
 type RoomBinding = {
   roomCode: string
   deviceId: string
+  localBoardUrl?: string
   runtimeMode: AutodartsRuntimeMode
   status: AutodartsConnectionStatus
   mockMode: AutodartsMockMode
@@ -174,6 +177,7 @@ class MockAutodartsAdapter implements AutodartsAdapter {
 class RealAutodartsAdapter implements AutodartsAdapter {
   private readonly enabled: boolean
   private readonly connectDelayMs: number
+  private readonly localBoardUrl?: string
   private readonly token?: string
   private readonly email?: string
   private readonly password?: string
@@ -193,10 +197,12 @@ class RealAutodartsAdapter implements AutodartsAdapter {
   private readonly seenEventIds = new Set<string>()
   private readonly seenEventQueue: string[] = []
   private stopped = false
+  private stopLocalBoard: (() => void) | null = null
 
   constructor(options: RealAdapterOptions) {
     this.enabled = options.enabled
     this.connectDelayMs = options.connectDelayMs
+    this.localBoardUrl = options.localBoardUrl
     this.token = options.token
     this.email = options.email
     this.password = options.password
@@ -226,6 +232,11 @@ class RealAutodartsAdapter implements AutodartsAdapter {
 
     if (!this.enabled) {
       this.failAndScheduleReconnect('AUTODARTS_DISABLED')
+      return
+    }
+
+    if (this.localBoardUrl) {
+      await this.connectLocalBoard(this.localBoardUrl)
       return
     }
 
@@ -268,8 +279,32 @@ class RealAutodartsAdapter implements AutodartsAdapter {
     }
   }
 
+  private async connectLocalBoard(boardUrl: string): Promise<void> {
+    try {
+      const stop = await watchLocalBoard(new URL(boardUrl), (input) => {
+        this.emitInput('type' in input ? 'TAKEOUT' : input)
+      }, (message) => {
+        this.stopLocalBoard?.()
+        this.stopLocalBoard = null
+        this.failAndScheduleReconnect(message)
+      })
+      if (this.stopped) {
+        stop()
+        return
+      }
+
+      this.stopLocalBoard = stop
+      this.reconnectAttempts = 0
+      this.emitStatus({ status: 'CONNECTED' })
+    } catch (error) {
+      this.failAndScheduleReconnect(error instanceof Error ? error.message : 'BRIDGE_BOARD_UNREACHABLE')
+    }
+  }
+
   async disconnect(): Promise<void> {
     this.stopped = true
+    this.stopLocalBoard?.()
+    this.stopLocalBoard = null
     this.clearReconnectTimer()
     if (this.pollTimer) {
       clearTimeout(this.pollTimer)
@@ -476,6 +511,7 @@ export class AutodartsService extends EventEmitter {
   public bindRoom(args: {
     roomCode: string
     deviceId: string
+    localBoardUrl?: string
     runtimeMode?: AutodartsRuntimeMode
     mockMode?: AutodartsMockMode
     realAuth?: {
@@ -495,6 +531,7 @@ export class AutodartsService extends EventEmitter {
     const binding: RoomBinding = {
       roomCode: args.roomCode,
       deviceId,
+      localBoardUrl: args.localBoardUrl,
       runtimeMode,
       status: 'CONNECTING',
       mockMode: args.mockMode ?? 'MANUAL',
@@ -517,6 +554,7 @@ export class AutodartsService extends EventEmitter {
         : new RealAutodartsAdapter({
             enabled: this.enabled,
             connectDelayMs: this.connectDelayMs,
+            localBoardUrl: binding.localBoardUrl,
             bridgeBase: this.realOptions?.bridgeBase ?? 'http://127.0.0.1:6876',
             bridgeToken: this.realOptions?.bridgeToken,
             pollIntervalMs: this.realOptions?.pollIntervalMs,
@@ -629,6 +667,11 @@ export class AutodartsService extends EventEmitter {
       lastEventAt: binding.lastEventAt,
       lastError: binding.lastError,
     }
+  }
+
+  public isBoundToBoard(roomCode: string, deviceId: string, localBoardUrl?: string): boolean {
+    const binding = this.bindings.get(roomCode)
+    return !!binding && binding.status !== 'DISCONNECTED' && binding.deviceId === deviceId && binding.localBoardUrl === localBoardUrl
   }
 
   public emitMockDart(roomCode: string, dart: Dart, source: AutodartsDartEvent['source'] = 'MOCK_MANUAL'): AutodartsDartEvent {
