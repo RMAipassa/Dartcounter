@@ -30,6 +30,7 @@ type StateEvent = {
 }
 
 type AdapterStatus = 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR'
+type AdapterInput = Dart | 'TAKEOUT'
 
 type AdapterStatusPayload = {
   status: AdapterStatus
@@ -40,7 +41,7 @@ type AutodartsAdapter = {
   connect: (args: { deviceId: string }) => Promise<void>
   disconnect: () => Promise<void>
   onStatus: (cb: (payload: AdapterStatusPayload) => void) => () => void
-  onDart: (cb: (dart: Dart) => void) => () => void
+  onInput: (cb: (input: AdapterInput) => void) => () => void
 }
 
 type MockAdapterOptions = {
@@ -91,7 +92,7 @@ type RoomBinding = {
   lastError: string | null
   adapter: AutodartsAdapter | null
   offStatus: (() => void) | null
-  offDart: (() => void) | null
+  offInput: (() => void) | null
 }
 
 class MockAutodartsAdapter implements AutodartsAdapter {
@@ -100,7 +101,7 @@ class MockAutodartsAdapter implements AutodartsAdapter {
   private readonly autoDartIntervalMs: number
   private readonly mockMode: AutodartsMockMode
   private statusListeners: Array<(payload: AdapterStatusPayload) => void> = []
-  private dartListeners: Array<(dart: Dart) => void> = []
+  private inputListeners: Array<(input: AdapterInput) => void> = []
   private connectTimer: NodeJS.Timeout | null = null
   private autoTimer: NodeJS.Timeout | null = null
 
@@ -143,10 +144,10 @@ class MockAutodartsAdapter implements AutodartsAdapter {
     }
   }
 
-  onDart(cb: (dart: Dart) => void): () => void {
-    this.dartListeners.push(cb)
+  onInput(cb: (input: AdapterInput) => void): () => void {
+    this.inputListeners.push(cb)
     return () => {
-      this.dartListeners = this.dartListeners.filter((fn) => fn !== cb)
+      this.inputListeners = this.inputListeners.filter((fn) => fn !== cb)
     }
   }
 
@@ -155,7 +156,7 @@ class MockAutodartsAdapter implements AutodartsAdapter {
   }
 
   private emitDart(dart: Dart): void {
-    for (const cb of this.dartListeners) cb(dart)
+    for (const cb of this.inputListeners) cb(dart)
   }
 
   private clearTimers(): void {
@@ -182,7 +183,7 @@ class RealAutodartsAdapter implements AutodartsAdapter {
   private readonly bridgeToken?: string
   private readonly pollIntervalMs: number
   private statusListeners: Array<(payload: AdapterStatusPayload) => void> = []
-  private dartListeners: Array<(dart: Dart) => void> = []
+  private inputListeners: Array<(input: AdapterInput) => void> = []
   private pollTimer: NodeJS.Timeout | null = null
   private reconnectTimer: NodeJS.Timeout | null = null
   private sessionId: string | null = null
@@ -211,10 +212,13 @@ class RealAutodartsAdapter implements AutodartsAdapter {
     this.lastConnectArgs = _args
     this.reconnectAttempts = 0
     this.clearReconnectTimer()
-    await this.connectInternal(_args, true)
+    this.lastEventId = null
+    this.seenEventIds.clear()
+    this.seenEventQueue.length = 0
+    await this.connectInternal(_args)
   }
 
-  private async connectInternal(args: { deviceId: string }, resetCursor: boolean): Promise<void> {
+  private async connectInternal(args: { deviceId: string }): Promise<void> {
     this.emitStatus({ status: 'CONNECTING' })
     await delay(this.connectDelayMs)
 
@@ -250,12 +254,12 @@ class RealAutodartsAdapter implements AutodartsAdapter {
         return
       }
 
-      this.sessionId = sid
-      if (resetCursor) {
-        this.lastEventId = null
-        this.seenEventIds.clear()
-        this.seenEventQueue.length = 0
+      if (this.stopped) {
+        await this.disconnectRemoteSession(sid)
+        return
       }
+
+      this.sessionId = sid
       this.reconnectAttempts = 0
       this.emitStatus({ status: 'CONNECTED' })
       this.schedulePoll()
@@ -284,10 +288,10 @@ class RealAutodartsAdapter implements AutodartsAdapter {
     }
   }
 
-  onDart(cb: (dart: Dart) => void): () => void {
-    this.dartListeners.push(cb)
+  onInput(cb: (input: AdapterInput) => void): () => void {
+    this.inputListeners.push(cb)
     return () => {
-      this.dartListeners = this.dartListeners.filter((fn) => fn !== cb)
+      this.inputListeners = this.inputListeners.filter((fn) => fn !== cb)
     }
   }
 
@@ -295,8 +299,8 @@ class RealAutodartsAdapter implements AutodartsAdapter {
     for (const cb of this.statusListeners) cb(payload)
   }
 
-  private emitDart(dart: Dart): void {
-    for (const cb of this.dartListeners) cb(dart)
+  private emitInput(input: AdapterInput): void {
+    for (const cb of this.inputListeners) cb(input)
   }
 
   private schedulePoll(): void {
@@ -308,31 +312,40 @@ class RealAutodartsAdapter implements AutodartsAdapter {
   }
 
   private async pollLoop(): Promise<void> {
-    if (this.stopped || !this.sessionId) return
+    const sessionId = this.sessionId
+    if (this.stopped || !sessionId) return
     try {
       const data = await this.bridgeRequest('/api/session/events', {
         method: 'POST',
         body: {
-          sessionId: this.sessionId,
+          sessionId,
           after: this.lastEventId,
         },
       })
 
+      if (this.stopped || this.sessionId !== sessionId) return
       const events = Array.isArray(data?.events) ? data.events : []
       for (const evt of events) {
+        if (this.stopped) return
         const id = typeof evt?.id === 'string' ? evt.id.trim() : ''
-        const segment = Number(evt?.segment)
-        const multiplier = Number(evt?.multiplier)
         if (!id) continue
         if (this.isDuplicateEventId(id)) {
           this.lastEventId = id
           continue
         }
+        if (evt.type === 'TAKEOUT') {
+          this.lastEventId = id
+          this.markEventSeen(id)
+          this.emitInput('TAKEOUT')
+          continue
+        }
+        const segment = Number(evt?.segment)
+        const multiplier = Number(evt?.multiplier)
         if (!Number.isInteger(segment) || segment < 0 || segment > 25) continue
         if (!(multiplier === 0 || multiplier === 1 || multiplier === 2 || multiplier === 3)) continue
         this.lastEventId = id
         this.markEventSeen(id)
-        this.emitDart({
+        this.emitInput({
           segment,
           multiplier: multiplier as 0 | 1 | 2 | 3,
         })
@@ -362,7 +375,10 @@ class RealAutodartsAdapter implements AutodartsAdapter {
   private async teardownRemoteSession(): Promise<void> {
     const sid = this.sessionId
     this.sessionId = null
-    if (!sid) return
+    if (sid) await this.disconnectRemoteSession(sid)
+  }
+
+  private async disconnectRemoteSession(sid: string): Promise<void> {
     try {
       await this.bridgeRequest('/api/session/disconnect', {
         method: 'POST',
@@ -387,7 +403,7 @@ class RealAutodartsAdapter implements AutodartsAdapter {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       if (this.stopped || !this.lastConnectArgs) return
-      void this.connectInternal(this.lastConnectArgs, false)
+      void this.connectInternal(this.lastConnectArgs)
     }, delayMs)
   }
 
@@ -411,18 +427,17 @@ class RealAutodartsAdapter implements AutodartsAdapter {
       method: args.method,
       headers,
       body: args.body ? JSON.stringify(args.body) : undefined,
+      signal: AbortSignal.timeout(5000),
     })
 
+    const data: any = await res.json().catch(() => null)
     if (!res.ok) {
+      if (typeof data?.message === 'string' && /^BRIDGE_BOARD_[A-Z_]+$/.test(data.message)) {
+        throw new Error(data.message)
+      }
       throw new Error(`AUTODARTS_BRIDGE_HTTP_${res.status}`)
     }
-
-    let data: any
-    try {
-      data = await res.json()
-    } catch {
-      throw new Error('AUTODARTS_BRIDGE_BAD_JSON')
-    }
+    if (!data) throw new Error('AUTODARTS_BRIDGE_BAD_JSON')
 
     if (!data?.ok) {
       const message = typeof data?.message === 'string' ? data.message : 'AUTODARTS_BRIDGE_REQUEST_FAILED'
@@ -488,7 +503,7 @@ export class AutodartsService extends EventEmitter {
       lastError: null,
       adapter: null,
       offStatus: null,
-      offDart: null,
+      offInput: null,
     }
 
     const adapter =
@@ -534,9 +549,14 @@ export class AutodartsService extends EventEmitter {
       this.emitState(args.roomCode)
     })
 
-    binding.offDart = adapter.onDart((dart) => {
+    binding.offInput = adapter.onInput((input) => {
       const current = this.bindings.get(args.roomCode)
       if (!current || current.status !== 'CONNECTED') return
+
+      if (input === 'TAKEOUT') {
+        this.emit('takeout', { roomCode: current.roomCode })
+        return
+      }
 
       current.lastEventAt = Date.now()
       const event: AutodartsDartEvent = {
@@ -544,7 +564,7 @@ export class AutodartsService extends EventEmitter {
         deviceId: current.deviceId,
         source: current.runtimeMode === 'MOCK' ? 'MOCK_AUTO' : 'REAL',
         createdAt: current.lastEventAt,
-        dart,
+        dart: input,
       }
       this.emit('dart', event)
       this.emitState(current.roomCode)
@@ -555,7 +575,7 @@ export class AutodartsService extends EventEmitter {
 
     void adapter.connect({ deviceId }).catch((err: unknown) => {
       const current = this.bindings.get(args.roomCode)
-      if (!current) return
+      if (current !== binding) return
       current.status = 'ERROR'
       current.lastError = err instanceof Error ? err.message : 'AUTODARTS_CONNECT_FAILED'
       this.emitState(args.roomCode)
@@ -569,9 +589,9 @@ export class AutodartsService extends EventEmitter {
     if (!binding) return
 
     if (binding.offStatus) binding.offStatus()
-    if (binding.offDart) binding.offDart()
+    if (binding.offInput) binding.offInput()
     binding.offStatus = null
-    binding.offDart = null
+    binding.offInput = null
 
     if (binding.adapter) {
       void binding.adapter.disconnect().catch(() => {

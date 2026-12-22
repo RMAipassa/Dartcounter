@@ -1362,7 +1362,7 @@ type PendingAutodartsTurn = {
   turnsInLeg: number
   darts: Dart[]
   ready: boolean
-  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | null
+  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | null
 }
 
 type ChallengeInvite = {
@@ -1999,7 +1999,7 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
   bufferedDarts: Dart[]
   playerId: string | null
   ready: boolean
-  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | null
+  reason: PendingAutodartsTurn['reason']
 } {
   const room = getRoom(event.roomCode)
   if (room.match.status !== 'LIVE') return { accepted: false, bufferedDarts: [], playerId: null, ready: false, reason: null }
@@ -2097,6 +2097,15 @@ autodarts.on('state', ({ roomCode }: { roomCode: string }) => {
     autodartsPendingTurnByRoomCode.delete(roomCode)
     autodarts.unbindRoom(roomCode)
   }
+})
+
+autodarts.on('takeout', ({ roomCode }: { roomCode: string }) => {
+  const pending = autodartsPendingTurnByRoomCode.get(roomCode)
+  if (!pending || pending.ready) return
+
+  pending.ready = true
+  pending.reason = 'TAKEOUT'
+  emitSnapshot(roomCode)
 })
 
 autodarts.on('dart', (event: AutodartsDartEvent) => {

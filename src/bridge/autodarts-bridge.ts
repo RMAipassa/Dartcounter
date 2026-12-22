@@ -1,26 +1,33 @@
+import 'dotenv/config'
 import express from 'express'
 import { randomBytes } from 'crypto'
 import { z } from 'zod'
+import type { Dart } from '../game/types'
+import { watchLocalBoard, type BoardInput } from './local-board'
 
-type DartEvent = {
-  id: string
-  segment: number
-  multiplier: 0 | 1 | 2 | 3
-  createdAt: number
-}
+type SessionEvent = BoardInput & { id: string }
 
 type Session = {
   id: string
-  deviceId: string
-  events: DartEvent[]
+  events: SessionEvent[]
   nextEventSeq: number
-  autoTimer: NodeJS.Timeout | null
+  stop: (() => void) | null
+  expiry: NodeJS.Timeout | null
+  boardError: string | null
 }
 
 const port = Number(process.env.BRIDGE_PORT ?? 6876)
 const mode = String(process.env.BRIDGE_MODE ?? 'MOCK').toUpperCase()
 const token = process.env.BRIDGE_TOKEN?.trim() || null
 const mockIntervalMs = Number(process.env.BRIDGE_MOCK_INTERVAL_MS ?? 2500)
+const boardId = process.env.BRIDGE_BOARD_ID?.trim() || 'local-board'
+const boardKey = process.env.BRIDGE_BOARD_KEY?.trim()
+const boardUrl = mode === 'REAL' ? new URL(process.env.BRIDGE_BOARD_URL ?? 'http://127.0.0.1:3180') : null
+const host = process.env.BRIDGE_HOST?.trim() || (boardUrl ? '127.0.0.1' : '::')
+
+if (mode !== 'MOCK' && mode !== 'REAL') throw new Error('BRIDGE_MODE must be MOCK or REAL')
+if (boardUrl && !boardKey) throw new Error('Set BRIDGE_BOARD_KEY to a private pairing key before starting the real bridge')
+if (boardUrl && !['http:', 'https:'].includes(boardUrl.protocol)) throw new Error('BRIDGE_BOARD_URL must use HTTP or HTTPS')
 
 const sessions = new Map<string, Session>()
 
@@ -55,13 +62,16 @@ app.get('/healthz', (_req, res) => {
   res.status(200).json({ ok: true, service: 'autodarts-bridge', mode, sessions: sessions.size })
 })
 
-app.post('/api/session/connect', (req, res) => {
+app.post('/api/session/connect', async (req, res) => {
   try {
     assertToken(req)
     const body = connectSchema.parse(req.body)
 
-    const hasCredentials = Boolean(body.token) || (Boolean(body.email) && Boolean(body.password))
-    if (!hasCredentials) {
+    if (boardUrl && (body.deviceId !== boardId || body.token !== boardKey)) {
+      res.status(403).json({ ok: false, message: 'BRIDGE_BOARD_PAIRING_MISMATCH' })
+      return
+    }
+    if (!boardUrl && !body.token && !(body.email && body.password)) {
       res.status(400).json({ ok: false, message: 'BRIDGE_MISSING_PROVIDER_CREDENTIALS' })
       return
     }
@@ -69,16 +79,23 @@ app.post('/api/session/connect', (req, res) => {
     const sessionId = randomId(16)
     const session: Session = {
       id: sessionId,
-      deviceId: body.deviceId,
       events: [],
       nextEventSeq: 1,
-      autoTimer: null,
+      stop: null,
+      expiry: null,
+      boardError: null,
     }
 
-    if (mode === 'MOCK') {
-      session.autoTimer = setInterval(() => {
+    if (boardUrl) {
+      session.stop = await watchLocalBoard(boardUrl, (input) => appendEvent(session, input), (message) => {
+        session.boardError = message
+      })
+      session.expiry = setTimeout(() => closeSession(session), 60_000)
+    } else {
+      const timer = setInterval(() => {
         appendEvent(session, randomDart())
       }, mockIntervalMs)
+      session.stop = () => clearInterval(timer)
     }
 
     sessions.set(sessionId, session)
@@ -99,9 +116,14 @@ app.post('/api/session/events', (req, res) => {
       return
     }
 
-    const afterSeq = parseAfter(body.after)
-    const events = afterSeq == null ? session.events : session.events.filter((e) => parseAfter(e.id) != null && Number(e.id) > afterSeq)
-    res.status(200).json({ ok: true, events: events.map(({ id, segment, multiplier }) => ({ id, segment, multiplier })) })
+    if (session.boardError) {
+      res.status(503).json({ ok: false, message: session.boardError })
+      closeSession(session)
+      return
+    }
+    session.expiry?.refresh()
+    const afterIndex = session.events.findIndex((event) => event.id === body.after)
+    res.status(200).json({ ok: true, events: session.events.slice(afterIndex + 1) })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'BRIDGE_EVENTS_FAILED'
     res.status(400).json({ ok: false, message: msg })
@@ -113,8 +135,7 @@ app.post('/api/session/disconnect', (req, res) => {
     assertToken(req)
     const body = disconnectSchema.parse(req.body)
     const session = sessions.get(body.sessionId)
-    if (session?.autoTimer) clearInterval(session.autoTimer)
-    sessions.delete(body.sessionId)
+    if (session) closeSession(session)
     res.status(200).json({ ok: true })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'BRIDGE_DISCONNECT_FAILED'
@@ -125,6 +146,10 @@ app.post('/api/session/disconnect', (req, res) => {
 app.post('/api/session/inject', (req, res) => {
   try {
     assertToken(req)
+    if (boardUrl) {
+      res.status(403).json({ ok: false, message: 'BRIDGE_INJECT_MOCK_ONLY' })
+      return
+    }
     const body = injectSchema.parse(req.body)
     const session = sessions.get(body.sessionId)
     if (!session) {
@@ -132,38 +157,33 @@ app.post('/api/session/inject', (req, res) => {
       return
     }
     const event = appendEvent(session, { segment: body.segment, multiplier: body.multiplier })
-    res.status(200).json({ ok: true, event: { id: event.id, segment: event.segment, multiplier: event.multiplier } })
+    res.status(200).json({ ok: true, event })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'BRIDGE_INJECT_FAILED'
     res.status(400).json({ ok: false, message: msg })
   }
 })
 
-app.listen(port, () => {
-  // eslint-disable-next-line no-console
-  console.log(`[autodarts-bridge] listening on :${port} (${mode})`)
+const server = app.listen(port, host, () => {
+  const address = server.address()
+  const actualPort = typeof address === 'object' && address ? address.port : port
+  console.log(`[autodarts-bridge] listening on :${actualPort} (${mode})`)
 })
 
-function appendEvent(session: Session, dart: { segment: number; multiplier: 0 | 1 | 2 | 3 }): DartEvent {
-  const event: DartEvent = {
-    id: String(session.nextEventSeq++),
-    segment: dart.segment,
-    multiplier: dart.multiplier,
-    createdAt: Date.now(),
-  }
+function appendEvent(session: Session, input: BoardInput): SessionEvent {
+  const event: SessionEvent = { ...input, id: `${session.id}:${session.nextEventSeq++}` }
   session.events.push(event)
   if (session.events.length > 200) session.events.splice(0, session.events.length - 200)
   return event
 }
 
-function parseAfter(after?: string | null): number | null {
-  if (!after) return null
-  const n = Number(after)
-  if (!Number.isFinite(n)) return null
-  return Math.floor(n)
+function closeSession(session: Session): void {
+  sessions.delete(session.id)
+  session.stop?.()
+  if (session.expiry) clearTimeout(session.expiry)
 }
 
-function randomDart(): { segment: number; multiplier: 0 | 1 | 2 | 3 } {
+function randomDart(): Dart {
   const roll = Math.random()
   if (roll < 0.12) return { segment: 25, multiplier: 2 }
   if (roll < 0.22) return { segment: 25, multiplier: 1 }

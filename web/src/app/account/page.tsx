@@ -684,7 +684,7 @@ export default function AccountPage() {
                 className="input"
                 value={autodartsDeviceIdInput}
                 onChange={(e) => setAutodartsDeviceIdInput(e.target.value)}
-                placeholder="e.g. board-home"
+                placeholder="e.g. local-board"
               />
             </label>
             <p className="help sectionMuted">Your board connects automatically when it’s your turn to throw.</p>
@@ -698,7 +698,7 @@ export default function AccountPage() {
                 type="password"
                 value={autodartsTokenInput}
                 onChange={(e) => setAutodartsTokenInput(e.target.value)}
-                placeholder="Or enter an email and password"
+                placeholder="Pairing key for the local bridge"
               />
               </label>
               <div className="grid2">

@@ -88,16 +88,35 @@ Practice rooms are temporary. Saves preserve submitted turns; a visit that was s
 
 Run `npm run test:recovery` after installing the server and web dependencies to test recovery against an isolated server.
 
-## Autodarts groundwork
+## Play X01 with a physical Autodarts board
 
-The server now includes an autodarts integration scaffold with room-to-device bindings, adapter mode switching, and mock dart events.
+1. In [Autodarts Desktop or Board Manager](https://docs.autodarts.com/getting-started/detection/autodarts-desktop), calibrate your cameras and start detection. Dartcounter uses the local board address, typically `http://127.0.0.1:3180` on the board PC. If Dartcounter runs on another PC on the same network, use the board PC's LAN IP instead. The board's `/api/state` endpoint should show `running: true` and update as you throw.
+2. Set `NEXT_PUBLIC_SERVER_URL=http://localhost:3001` in `web/.env.local` for the split dev servers. From the repo root, start Dartcounter and its bridge in PowerShell:
+
+   ```powershell
+   $env:ENABLE_NEXT = 'false'
+   $env:AUTODARTS_MODE = 'REAL'
+   $env:BRIDGE_MODE = 'REAL'
+   $env:BRIDGE_BOARD_URL = 'http://127.0.0.1:3180'
+   $env:BRIDGE_BOARD_KEY = [guid]::NewGuid().ToString('N')
+   Write-Output $env:BRIDGE_BOARD_KEY
+   npm run dev:all:bridge
+   ```
+
+   To keep the same pairing after a restart, save the Autodarts and bridge settings, including the generated key, in the root `.env` file. For single-port production hosting, leave `ENABLE_NEXT` enabled and start `npm run start:bridge` alongside the app after building.
+3. Sign in to [Dartcounter → Account → Boards](http://localhost:3000/account#boards). Save `local-board` as the **Board ID** (or the value of `BRIDGE_BOARD_ID` if you set one). Under **Advanced Autodarts credentials**, paste the generated pairing key into **Access token** and click **Save credentials**. This key is for Dartcounter; your Autodarts login stays in Autodarts Desktop.
+4. Start an X01 match as the signed-in player. Once the game shows **Autodarts connected**, throw your visit. Remove your darts, review or correct the captured visit, then click **Score** before throwing the next visit. If the board misses a dart entirely, removing the detected darts opens the partial visit for editing. Use one live Dartcounter match per physical board and leave any Autodarts match closed while testing.
+
+The included bridge reads the local detection feed and listens on `127.0.0.1:6876` in real mode. It handles one configured board; `darts-caller` is optional and is not needed for capture.
+
+### Autodarts configuration and bridge contract
 
 - Toggle support with `AUTODARTS_ENABLED` (defaults to enabled unless set to `false`).
-- Choose adapter mode with `AUTODARTS_MODE` (`MOCK` default, `REAL` scaffold).
+- Choose adapter mode with `AUTODARTS_MODE` (`MOCK` default, `REAL` uses a bridge).
 - Mock controls policy:
   - `AUTODARTS_ALLOW_MOCK_BINDING` (`true`/`false`)
   - `AUTODARTS_ALLOW_MOCK_DARTS` (`true`/`false`)
-- Real adapter credential inputs:
+- Adapter credentials for custom bridges:
   - `AUTODARTS_TOKEN` **or** `AUTODARTS_EMAIL` + `AUTODARTS_PASSWORD`
   - optional `AUTODARTS_API_BASE`, `AUTODARTS_WS_BASE`
 - Real adapter bridge inputs:
@@ -116,23 +135,25 @@ The server now includes an autodarts integration scaffold with room-to-device bi
 - Room snapshots now include `room.autodarts` state and rooms receive `room:autodartsDart` events.
 - Incoming autodarts darts are buffered per active player and marked `ready` when:
   - 3 darts are collected, or
-  - bust/checkout is reached early.
+  - bust/checkout is reached early, or
+  - the local bridge reports takeout for a partial visit.
 - Players must review and manually submit the captured turn (to account for board misreads).
 - While autodarts is connected, total-mode submissions are blocked; turns must be submitted as per-dart (autodarts + corrections).
 - After a turn is `ready`, additional autodarts darts are ignored until the player submits or clears the pending turn.
 - `REAL` mode expects a local/remote bridge with this contract:
   - `POST /api/session/connect` -> `{ ok: true, sessionId }`
-  - `POST /api/session/events` -> `{ ok: true, events: [{ id, segment, multiplier }] }`
+  - `POST /api/session/events` -> `{ ok: true, events }`, where events are `{ id, segment, multiplier }` or `{ id, type: 'TAKEOUT' }`
   - `POST /api/session/disconnect` -> `{ ok: true }`
-- Reference bridge helper endpoint (for manual tests):
+- Mock bridge helper endpoint (for manual tests):
   - `POST /api/session/inject` -> injects a dart for a session
 - In `REAL` mode, binding is per-user (account-scoped):
   - each authenticated user saves `autodartsDeviceId` via `POST /api/auth/autodarts`
   - during live play, the server auto-binds the current player's saved board
 
 Default script behavior:
-- `run-dev.cmd`: REAL mode enabled, mock binding/darts allowed (dev testing + real support).
+- `run-dev.cmd`: REAL mode enabled, mock binding/darts allowed.
 - Production scripts (`run-prod.cmd`, `scripts/windows/run-prod-with-tunnel.cmd`, `scripts/windows/run-prod-auto-update.ps1`): REAL mode with mock binding/darts disabled.
+- These scripts start the Dartcounter app. Run the bridge separately or use `npm run dev:all:bridge` for development.
 
 Real-connection hardening currently included:
 - reconnect with backoff on bridge failure

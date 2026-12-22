@@ -7,56 +7,31 @@ export default function AutodartsGuidePage() {
       </div>
 
       <div className="card" style={{ padding: 16 }}>
-        <div style={{ fontSize: 16, marginBottom: 8 }}>1) Choose runtime mode</div>
-        <div className="help">Set server env var `AUTODARTS_MODE=REAL` and restart the server.</div>
+        <div style={{ fontSize: 16, marginBottom: 8 }}>1) Start detection in Autodarts</div>
+        <div className="help">Calibrate your cameras and start detection in Autodarts Desktop or Board Manager. If it runs on another computer, use that computer&apos;s local network address in place of 127.0.0.1 below.</div>
       </div>
 
       <div className="card" style={{ padding: 16 }}>
-        <div style={{ fontSize: 16, marginBottom: 8 }}>2) Provide credentials</div>
-        <div className="help">Use either a token or email/password on the server (never in browser).</div>
-        <pre className="pill" style={{ whiteSpace: 'pre-wrap' }}>{`AUTODARTS_ENABLED=true
-AUTODARTS_MODE=REAL
-
-# Either token:
-AUTODARTS_TOKEN=...
-
-# Or email + password:
-AUTODARTS_EMAIL=...
-AUTODARTS_PASSWORD=...
-
-# Optional provider overrides:
-AUTODARTS_API_BASE=...
-AUTODARTS_WS_BASE=...`}</pre>
+        <div style={{ fontSize: 16, marginBottom: 8 }}>2) Start the Dartcounter bridge</div>
+        <div className="help">Run these commands from the Dartcounter repo in PowerShell. For local development, set NEXT_PUBLIC_SERVER_URL=http://localhost:3001 in web/.env.local.</div>
+        <pre className="pill" style={{ whiteSpace: 'pre-wrap' }}>{`$env:ENABLE_NEXT = 'false'
+$env:AUTODARTS_MODE = 'REAL'
+$env:BRIDGE_MODE = 'REAL'
+$env:BRIDGE_BOARD_URL = 'http://127.0.0.1:3180'
+$env:BRIDGE_BOARD_KEY = [guid]::NewGuid().ToString('N')
+Write-Output $env:BRIDGE_BOARD_KEY
+npm run dev:all:bridge`}</pre>
+        <div className="help">Keep the same pairing key across restarts by saving it in the server&apos;s .env file. For production, run npm run start:bridge alongside Dartcounter after building.</div>
       </div>
 
       <div className="card" style={{ padding: 16 }}>
-        <div style={{ fontSize: 16, marginBottom: 8 }}>3) Run the bridge service</div>
-        <div className="help">REAL mode uses an HTTP bridge. This repo now includes a reference bridge you can run directly.</div>
-        <pre className="pill" style={{ whiteSpace: 'pre-wrap' }}>{`# Development
-npm run dev:bridge
-
-# Production (after build)
-npm run start:bridge`}</pre>
-        <div className="help">Default bridge base URL: `http://127.0.0.1:6876`</div>
-        <div className="help">Optional auth token: `AUTODARTS_BRIDGE_TOKEN`</div>
-        <pre className="pill" style={{ whiteSpace: 'pre-wrap' }}>{`Bridge endpoints expected by Dartcounter:
-POST /api/session/connect
-  body: { deviceId, token?, email?, password?, apiBase?, wsBase? }
-  -> { ok: true, sessionId: string }
-
-POST /api/session/events
-  body: { sessionId, after?: string }
-  -> { ok: true, events: [{ id: string, segment: number, multiplier: 0|1|2|3 }] }
-
-POST /api/session/disconnect
-  body: { sessionId }
-  -> { ok: true }`}</pre>
+        <div style={{ fontSize: 16, marginBottom: 8 }}>3) Pair your Dartcounter account</div>
+        <div className="help">Sign in and open <a href="/account#boards">Account → Boards</a>. Save <code>local-board</code> as the Board ID. Under Advanced Autodarts credentials, paste the generated pairing key into Access token and click Save credentials. You don&apos;t need to enter your Autodarts email or password in Dartcounter.</div>
       </div>
 
       <div className="card" style={{ padding: 16 }}>
-        <div style={{ fontSize: 16, marginBottom: 8 }}>4) Set your personal device on account</div>
-        <div className="help">Open `/account`, sign in, and save your personal autodarts device id.</div>
-        <div className="help">During live games, Dartcounter auto-binds the current player's saved board.</div>
+        <div style={{ fontSize: 16, marginBottom: 8 }}>4) Start an X01 match</div>
+        <div className="help">Wait for Autodarts connected on your turn. Throw your visit, remove your darts, then review and score it in Dartcounter. A partial visit becomes editable when you remove the detected darts.</div>
       </div>
     </div>
   )

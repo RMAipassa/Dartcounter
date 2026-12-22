@@ -38,7 +38,7 @@ export default function GamePage() {
   const [autodartsBuffer, setAutodartsBuffer] = useState<Dart[]>([])
   const [autodartsBufferPlayerId, setAutodartsBufferPlayerId] = useState<string | null>(null)
   const [autodartsBufferReady, setAutodartsBufferReady] = useState(false)
-  const [autodartsBufferReason, setAutodartsBufferReason] = useState<'THREE_DARTS' | 'BUST' | 'CHECKOUT' | null>(null)
+  const [autodartsBufferReason, setAutodartsBufferReason] = useState<'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | null>(null)
   const [autodartsLastDart, setAutodartsLastDart] = useState<Dart | null>(null)
   const [autodartsLoadedForReview, setAutodartsLoadedForReview] = useState<{ playerId: string; darts: Dart[] } | null>(null)
   const [voiceSupported, setVoiceSupported] = useState(false)
@@ -155,7 +155,7 @@ export default function GamePage() {
         setAutodartsBuffer(Array.isArray(pending.darts) ? pending.darts : [])
         setAutodartsBufferReady(Boolean(pending.ready))
         setAutodartsBufferReason(
-          pending.reason === 'THREE_DARTS' || pending.reason === 'BUST' || pending.reason === 'CHECKOUT' ? pending.reason : null,
+          pending.reason === 'THREE_DARTS' || pending.reason === 'BUST' || pending.reason === 'CHECKOUT' || pending.reason === 'TAKEOUT' ? pending.reason : null,
         )
         if (pendingDarts.length > 0) {
           setEntryMode('PER_DART')
@@ -198,7 +198,7 @@ export default function GamePage() {
       setAutodartsBuffer(dartsIn)
       setAutodartsBufferReady(Boolean(evt?.ready))
       setAutodartsBufferReason(
-        evt?.reason === 'THREE_DARTS' || evt?.reason === 'BUST' || evt?.reason === 'CHECKOUT' ? evt.reason : null,
+        evt?.reason === 'THREE_DARTS' || evt?.reason === 'BUST' || evt?.reason === 'CHECKOUT' || evt?.reason === 'TAKEOUT' ? evt.reason : null,
       )
       if (editorDarts.length > 0) {
         setEntryMode('PER_DART')
@@ -758,7 +758,7 @@ export default function GamePage() {
           totalText={totalText} setTotalText={setTotalText} darts={darts} setDarts={setDarts}
           revision={entryRevision} reviewDarts={autodartsLoadedForReview?.darts}
           name={currentPlayer?.name ?? 'Enter visit'} remaining={isX01 && currentLegPlayer?.isIn ? currentLegPlayer.remaining : null}
-          boardStatus={autodartsControllingTurn ? (autodartsTurnReady && canSubmitNow ? 'Review captured visit' : 'Autodarts scoring') : null}
+           boardStatus={autodarts?.status === 'CONNECTED' ? (autodartsTurnReady ? 'Review captured visit' : 'Autodarts connected') : null}
           canUndo={Boolean(leg?.turns.length || match?.currentLegIndex)}
           canSubmit={canSubmitNow} submitting={submitting}
           onSubmit={(points) => void submitTurn(points === undefined ? undefined : { mode: 'TOTAL', total: points })} /> : null}
