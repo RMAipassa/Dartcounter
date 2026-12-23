@@ -12,6 +12,7 @@ import { dartLabel, toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-
 import { applyMatchTurn } from '../../../../../../src/game/turn'
 import DartKeypad from '@/components/DartKeypad'
 import AutodartsBoardControls from '@/components/AutodartsBoardControls'
+import PracticeSessionStats from '@/components/PracticeSessionStats'
 import { ScoringHeader, ScoringMenu, ScoringMenuContext, ScoringMenuSection } from '@/components/ScoringScreen'
 import Icon from '@/components/Icon'
 import { NameMark } from '@/components/NameRow'
@@ -816,7 +817,7 @@ export default function GamePage() {
                 <div className="row" style={{ flexWrap: 'wrap' }}>
                   {isPractice ? null : match?.settings?.setsEnabled ? <span className="pill">Sets: {s.setsWon}</span> : null}
                   {isPractice ? null : <span className="pill">Legs: {s.legsWon}</span>}
-                  <span className="pill">Darts thrown: {s.dartsThrown ?? 0}</span>
+                  <span className="pill">Darts thrown: {match?.practiceStats?.totals.dartsThrown ?? s.dartsThrown}</span>
                   {isX01 ? <span className="pill">First 9: {s.first9Avg ?? '-'}</span> : null}
                   {isX01 ? <span className="pill">CO%: {s.checkoutRate == null ? '-' : `${s.checkoutRate}%`}</span> : null}
                   {isX01 ? <span className="pill">Hi finish: {s.highestFinish ?? '-'}</span> : null}
@@ -1602,6 +1603,7 @@ function PlayerPanel({
   const settings = match?.settings
   const isX01 = settings?.gameType === 'X01'
   const practice = settings?.gameType === 'PRACTICE'
+  const practiceStats = match?.practiceStats
   const isIn = preview?.isInAfter ?? isInBefore
   const draftDarts = preview?.darts
   const dartsLeft = 3 - (draftDarts?.length ?? 0)
@@ -1615,7 +1617,12 @@ function PlayerPanel({
   }, [match?.status, outRule, isIn, isInBefore, remainingBefore, draftDarts, isCurrent, preview?.isBust, preview?.didCheckout])
   const playerTurns = leg?.turns.filter((turn) => turn.playerId === player.id) ?? []
   const recent = playerTurns.slice(-3)
-  const thrown = playerTurns.reduce((sum, turn) => sum + (Array.isArray(turn.input?.darts) ? turn.input.darts.length : 3), 0)
+  const thrown = playerTurns.reduce((sum, turn) => {
+    const darts = practice && turn.checkoutDartIndex !== null
+      ? turn.checkoutDartIndex + 1
+      : turn.input?.darts?.length ?? 3
+    return sum + darts
+  }, 0)
   const legAverage = thrown > 0 ? playerTurns.reduce((sum, turn) => sum + turn.scoreTotal, 0) * 3 / thrown : null
   const legWins = match?.settings.setsEnabled ? match.legsWonInCurrentSetByPlayerId?.[player.id] ?? 0 : stats?.legsWon ?? 0
 
@@ -1624,7 +1631,7 @@ function PlayerPanel({
       <div className="scoreCardHeader"><span className="scoreIdentity"><span className="scoreAvatar" data-tone={player.orderIndex % 4}><NameMark name={player.name} /></span>
         <strong className="scoreName" title={player.name}>{player.name}</strong></span>{isCurrent ? <span className="srOnly">Throwing</span> : null}</div>
       <div className="scoreMeta">
-        {practice ? <span className="scoreChip">Darts <b>{stats?.dartsThrown ?? thrown}</b></span> : <span className="scoreChip">Legs <b>{legWins}</b></span>}
+        {practice ? <span className="scoreChip">Darts <b>{practiceStats?.totals.dartsThrown ?? stats?.dartsThrown ?? thrown}</b></span> : <span className="scoreChip">Legs <b>{legWins}</b></span>}
         {practice && settings.practiceMode === 'X01' && leg ? <span className="scoreChip">Leg <b>{leg.legNumber}</b></span> : null}
         {preview && outRule && !preview.isBust && !preview.didCheckout ? <span className="scoreChip">Darts left <b>{dartsLeft}</b></span> : null}
         {match?.settings.setsEnabled ? <span className="scoreChip">Sets <b>{stats?.setsWon ?? 0}</b></span> : null}
@@ -1636,11 +1643,18 @@ function PlayerPanel({
           {Array.from({ length: 3 - recent.length }, (_, index) => <span key={`empty-${index}`} aria-hidden="true" className="scoreChip">–</span>)}
           {recent.map((turn) => <span key={turn.id} className="scoreChip" data-bust={turn.isBust} aria-label={turn.isBust ? 'Bust' : undefined}>{turn.isBust ? 'Bust' : turn.scoreTotal}</span>)}
         </div>
-        {isX01 || practice ? <div className="scoreAverages" aria-label="Three-dart averages">
-          <span>{practice ? 'Leg avg' : 'Leg'} <b>{legAverage?.toFixed(1) ?? '–'}</b></span>
-          {isX01 ? <span>Match <b>{stats?.threeDartAvg?.toFixed(1) ?? '–'}</b></span> : null}
+        {isX01 ? <div className="scoreAverages" aria-label="Three-dart averages">
+          <span>Leg <b>{legAverage?.toFixed(1) ?? '–'}</b></span>
+          <span>Match <b>{stats?.threeDartAvg?.toFixed(1) ?? '–'}</b></span>
+        </div> : null}
+        {practice ? <div className="scoreAverages" aria-label="Practice stats at a glance">
+          {settings.practiceMode === 'X01' ? <span>Leg avg <b>{legAverage?.toFixed(1) ?? '–'}</b></span> : null}
+          {outRule
+            ? <span>Session avg <b>{practiceStats?.totals.threeDartAvg?.toFixed(1) ?? '–'}</b></span>
+            : <span>Session hit rate <b>{practiceStats?.totals.hitRate == null ? '–' : `${practiceStats.totals.hitRate}%`}</b></span>}
         </div> : null}
         {outRule ? <div className="scoreCheckout" aria-live={isCurrent ? 'polite' : undefined}>{checkout ? <span>{checkout}</span> : null}</div> : null}
+        {practice && practiceStats ? <PracticeSessionStats mode={settings.practiceMode} stats={practiceStats} /> : null}
       </div>
     </article>
   )

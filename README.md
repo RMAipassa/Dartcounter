@@ -293,3 +293,5 @@ Match results are now persisted for authenticated users.
 **Account → Stats → Practice** shows private history for X01 Practice, Random Checkout, Doubles, and Trebles. It includes all-time totals, the 10 most recent results per mode, and per-target hit rates for Doubles and Trebles. Confirmed visits count even in unfinished legs or runs; undo updates the saved stats. Sign in to record new visits. Earlier Practice sessions were not recorded.
 
 Practice history is stored under `data/practice-stats/` and survives server restarts. It is included in `GET /api/stats/me` without affecting match stats, global records, or friends leaderboards.
+
+On the Practice scoring screen, **Session stats** shows the current session’s confirmed visits, including all X01 legs in that session. You can open it during play or after completing a run, even as a guest.

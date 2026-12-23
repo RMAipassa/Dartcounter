@@ -5,10 +5,12 @@ import Link from 'next/link'
 import NameRow, { NameMark } from '@/components/NameRow'
 import { SectionPanel, SectionTabs } from '@/components/SectionTabs'
 import AutodartsBoardControls from '@/components/AutodartsBoardControls'
+import FactTiles from '@/components/FactTiles'
+import PracticeStatTiles, { practiceTargetLabel } from '@/components/PracticeStatTiles'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { rememberRoomIdentity } from '@/lib/room-session'
-import type { PracticeMode } from '@/lib/types'
+import type { PracticeMode, PracticePerformance } from '@/lib/types'
 import AdminRecovery from './AdminRecovery'
 
 type MeUser = {
@@ -107,18 +109,8 @@ type MeStats = {
 }
 
 type PracticeModeStats = {
-  allTime: {
-    sessions: number
-    visits: number
-    completed: number
-    dartsThrown: number
-    threeDartAvg: number | null
-    highestVisit: number | null
-    highestFinish: number | null
-    targetHits: number
-    hitRate: number | null
-  }
-  targets: Array<{ segment: number; hits: number; attempts: number }>
+  allTime: PracticePerformance['totals'] & { sessions: number }
+  targets: PracticePerformance['targets']
   recent: Array<{
     id: string
     legNumber: number
@@ -1205,32 +1197,9 @@ function PracticeStats({ mode, stats }: { mode: PracticeMode; stats?: PracticeMo
   const targetPractice = mode === 'DOUBLES' || mode === 'TRIPLES'
   const resultLabel = targetPractice ? 'runs' : mode === 'RANDOM_CHECKOUT' ? 'checkouts' : 'legs'
   const { allTime, targets, recent } = stats
-  const facts: Array<[string, string | number]> = [
-    ['Sessions', allTime.sessions],
-    [`Completed ${resultLabel}`, allTime.completed],
-    ['Visits', allTime.visits],
-    ['Darts thrown', allTime.dartsThrown],
-  ]
-  if (targetPractice) {
-    facts.push(['Targets hit', allTime.targetHits], ['Hit rate', percent(allTime.hitRate)])
-  } else {
-    facts.push(
-      ['3-dart average', allTime.threeDartAvg ?? '–'],
-      ['Highest visit', allTime.highestVisit ?? '–'],
-      ['Highest checkout', allTime.highestFinish ?? '–'],
-    )
-  }
-  const targetLabel = (segment: number) => segment === 25 ? '50 (double bull)' : `${mode === 'DOUBLES' ? 'D' : 'T'}${segment}`
-
   return <>
     <h3 className="sectionSubheading">All time</h3>
-    <FactTiles facts={facts} />
-    {targetPractice && targets.length > 0 ? <div className="col">
-      <h3 className="sectionSubheading">Hit rate by target</h3>
-      <FactTiles facts={targets.map(({ segment, hits, attempts }) => [
-        targetLabel(segment), `${hits}/${attempts} · ${percent(Number((100 * hits / attempts).toFixed(2)))}`,
-      ])} />
-    </div> : null}
+    <PracticeStatTiles mode={mode} performance={{ totals: allTime, targets }} sessions={allTime.sessions} />
     <div className="col">
       <h3 className="sectionSubheading">Recent {resultLabel} (up to 10)</h3>
       <p className="help sectionMuted">Includes unfinished results with confirmed visits.</p>
@@ -1243,17 +1212,13 @@ function PracticeStats({ mode, stats }: { mode: PracticeMode; stats?: PracticeMo
             <span>{result.dartsThrown} darts · {targetPractice
               ? `${result.targetHits} hits · ${percent(result.hitRate)} hit rate`
               : `${result.threeDartAvg ?? '–'} avg`}{result.finish !== null ? ` · ${result.finish} finish` : null}
-              {!result.completed ? ` · ${targetPractice ? `Next target: ${targetLabel(result.remaining)}` : `${result.remaining} left`}` : null}</span>
+              {!result.completed ? ` · ${targetPractice ? `Next target: ${practiceTargetLabel(mode, result.remaining)}` : `${result.remaining} left`}` : null}</span>
             <time dateTime={new Date(result.updatedAt).toISOString()}>{new Date(result.updatedAt).toLocaleString()}</time>
           </div>}
         />
       ))}</div>
     </div>
   </>
-}
-
-function FactTiles({ facts }: { facts: Array<[string, string | number]> }) {
-  return <dl className="overviewFacts">{facts.map(([label, value]) => <div className="overviewFact" key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
 }
 
 function percent(value: number | null) {

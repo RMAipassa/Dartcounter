@@ -191,19 +191,23 @@ test('restores matches and controllers after refresh and a forced server restart
     await emit(setHost, 'lobby:startGame', { hostSecret: setRoom.hostSecret, startingPlayerIndex: 0 })
     await emit(setHost, 'game:submitTurn', { darts: [{ segment: 20, multiplier: 3 }, { segment: 7, multiplier: 3 }, { segment: 20, multiplier: 2 }] })
     const training = await client(server.url, sockets)
-    const { response: practiceRoom } = await eventWithSnapshot(training, 'room:create', {
+    const { response: practiceRoom, snapshot: emptyPractice } = await eventWithSnapshot(training, 'room:create', {
       name: 'Practice', settings: { ...practice, startScore: 121 },
     })
+    assert.equal(emptyPractice.match.practiceStats.totals.visits, 0)
     const finish = { darts: [{ segment: 20, multiplier: 3 }, { segment: 7, multiplier: 3 }, { segment: 20, multiplier: 2 }] }
     const firstPracticeLeg = (await eventWithSnapshot(training, 'game:submitTurn', finish)).snapshot.match
     assert.equal(firstPracticeLeg.status, 'LIVE')
     assert.equal(firstPracticeLeg.leg.legNumber, 2)
     assert.equal(firstPracticeLeg.leg.players[0].remaining, 121)
+    assert.equal(firstPracticeLeg.practiceStats.totals.threeDartAvg, 121)
+    assert.equal(firstPracticeLeg.practiceStats.totals.highestFinish, 121)
 
     const undone = (await eventWithSnapshot(training, 'game:undoLastTurn', { hostSecret: practiceRoom.hostSecret })).snapshot.match
     assert.equal(undone.status, 'LIVE')
     assert.equal(undone.leg.legNumber, 1)
     assert.equal(undone.legsWonByPlayerId[practiceRoom.playerId], 0)
+    assert.deepEqual(undone.practiceStats, emptyPractice.match.practiceStats)
 
     await eventWithSnapshot(training, 'game:submitTurn', finish)
     const secondPracticeLeg = (await eventWithSnapshot(training, 'game:submitTurn', finish)).snapshot.match
@@ -212,6 +216,10 @@ test('restores matches and controllers after refresh and a forced server restart
     assert.equal(secondPracticeLeg.leg.players[0].remaining, 121)
     assert.equal(secondPracticeLeg.legsWonByPlayerId[practiceRoom.playerId], 2)
     assert.equal(secondPracticeLeg.statsByPlayerId[practiceRoom.playerId].dartsThrown, 6)
+    assert.equal(secondPracticeLeg.practiceStats.totals.completed, 2)
+    assert.equal(secondPracticeLeg.practiceStats.totals.dartsThrown, 6)
+    const activePracticeLeg = (await eventWithSnapshot(training, 'game:submitTurn', { total: 60 })).snapshot.match
+    assert.equal(activePracticeLeg.practiceStats.totals.threeDartAvg, 100.67)
 
     // Kill immediately after the successful acknowledgements, like the Windows updater.
     await stopServer(server)
@@ -382,26 +390,31 @@ test('saves private practice stats for confirmed visits, including undo and serv
     const miss = { segment: 0, multiplier: 0 }
     const random = await eventWithSnapshot(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'RANDOM_CHECKOUT' } })
     const target = random.snapshot.match.leg.players[0].remaining
-    await submit({ darts: [miss] })
+    const randomVisit = await submit({ darts: [miss] })
     const randomStats = (await getStats(token)).practice.RANDOM_CHECKOUT
     assert.equal(randomStats.recent[0].startScore, target)
     assert.equal(randomStats.allTime.threeDartAvg, 0)
     assert.equal(randomStats.allTime.dartsThrown, 1)
+    assert.equal(randomVisit.snapshot.match.practiceStats.totals.threeDartAvg, 0)
 
-    await emit(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'DOUBLES' } })
-    await submit({ darts: [miss, { segment: 1, multiplier: 2 }, { segment: 1, multiplier: 2 }] })
+    await eventWithSnapshot(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'DOUBLES' } })
+    const doublesVisit = await submit({ darts: [miss, { segment: 1, multiplier: 2 }, { segment: 1, multiplier: 2 }] })
     const doubles = (await getStats(token)).practice.DOUBLES
     assert.equal(doubles.allTime.hitRate, 33.33)
     assert.deepEqual(doubles.targets, [{ segment: 1, attempts: 2, hits: 1 }, { segment: 2, attempts: 1, hits: 0 }])
+    assert.equal(doublesVisit.snapshot.match.practiceStats.totals.hitRate, doubles.allTime.hitRate)
+    assert.deepEqual(doublesVisit.snapshot.match.practiceStats.targets, doubles.targets)
 
-    const trebleRoom = await emit(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'TRIPLES' } })
+    const { response: trebleRoom } = await eventWithSnapshot(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'TRIPLES' } })
     const trebles = Array.from({ length: 20 }, (_, index) => ({ segment: index + 1, multiplier: 3 }))
     for (let index = 0; index < 18; index += 3) await submit({ darts: trebles.slice(index, index + 3) })
-    await submit({ darts: [...trebles.slice(18), miss] })
+    const lastTrebleVisit = await submit({ darts: [...trebles.slice(18), miss] })
     const completedRun = (await getStats(token)).practice.TRIPLES
     assert.equal(completedRun.allTime.completed, 1)
     assert.equal(completedRun.allTime.hitRate, 100)
     assert.equal(completedRun.allTime.dartsThrown, 20)
+    assert.equal(lastTrebleVisit.snapshot.match.status, 'FINISHED')
+    assert.equal(lastTrebleVisit.snapshot.match.practiceStats.totals.dartsThrown, 20)
     assert.equal((await undo(trebleRoom.hostSecret)).snapshot.match.status, 'LIVE')
     const undoneRun = (await getStats(token)).practice.TRIPLES
     assert.equal(undoneRun.allTime.completed, 0)
