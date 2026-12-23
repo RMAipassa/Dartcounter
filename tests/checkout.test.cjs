@@ -2,7 +2,7 @@ require('tsx/cjs')
 
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { checkoutHint, suggestCheckout } = require('../web/src/lib/checkout.ts')
+const { checkoutHint, suggestCheckout, visitCheckoutHint } = require('../web/src/lib/checkout.ts')
 const { DOUBLE_OUT_CHART } = require('../web/src/lib/double-out-chart.ts')
 
 test('double-out hints use standard chart routes when they fit the darts in hand', () => {
@@ -38,4 +38,24 @@ test('the chart covers all legal double-outs and every route scores exactly the 
     const points = route.darts.reduce((sum, dart) => sum + dart.segment * dart.multiplier, 0)
     assert.equal(points, remaining)
   }
+})
+
+test('checkout hints follow the chosen route until a dart misses its target', () => {
+  const treble19 = { segment: 19, multiplier: 3 }
+  const single19 = { segment: 19, multiplier: 1 }
+  const miss = { segment: 0, multiplier: 0 }
+
+  assert.equal(visitCheckoutHint(126, 'DOUBLE', []), 'Checkout: T19 → T19 → D6')
+  assert.equal(visitCheckoutHint(126, 'DOUBLE', [treble19]), 'Checkout: T19 → D6')
+  assert.equal(visitCheckoutHint(126, 'DOUBLE', [treble19, treble19]), 'Checkout: D6')
+  assert.equal(visitCheckoutHint(126, 'DOUBLE', [treble19, miss]), 'Setup: T15 → 24 left')
+  assert.equal(visitCheckoutHint(126, 'DOUBLE', [single19]), 'Checkout: T19 → 50')
+  assert.equal(visitCheckoutHint(126, 'DOUBLE', [single19, treble19]), 'Checkout: 50')
+})
+
+test('double-in visits only get a checkout route after opening on a double', () => {
+  const treble20 = { segment: 20, multiplier: 3 }
+  const double16 = { segment: 16, multiplier: 2 }
+  assert.equal(visitCheckoutHint(92, 'DOUBLE', [treble20], false), null)
+  assert.equal(visitCheckoutHint(92, 'DOUBLE', [treble20, double16], false), 'Setup: S20 → 40 left')
 })

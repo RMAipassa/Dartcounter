@@ -151,6 +151,33 @@ function checkoutLimit(outRule: OutRule): number {
   return outRule === 'DOUBLE' ? 170 : 180
 }
 
+export function visitCheckoutHint(remainingBefore: number, outRule: OutRule, darts: Dart[], isInBefore = true): string | null {
+  const dartsLeft = 3 - darts.length
+  if (dartsLeft <= 0) return null
+
+  let remaining = remainingBefore
+  let isIn = isInBefore
+  let route: Dart[] = []
+
+  // Replay the draft so editing or undoing an earlier dart restores the route it would have shown.
+  for (const [index, dart] of darts.entries()) {
+    if (!isIn && dart.multiplier !== 2) continue
+    if (isIn && route.length === 0) {
+      route = suggestCheckout({ remaining, outRule, maxDarts: 3 - index })?.darts ?? []
+    }
+
+    isIn = true
+    remaining -= dartPoints(dart)
+    const [target, ...rest] = route
+    route = target?.segment === dart.segment && target.multiplier === dart.multiplier ? rest : []
+  }
+
+  if (!isIn || remaining <= 0) return null
+  return route.length
+    ? `Checkout: ${route.map((dart) => dartLabel(dart, 'S')).join(' → ')}`
+    : checkoutHint(remaining, outRule, dartsLeft)
+}
+
 export function checkoutHint(remaining: number, outRule: OutRule, dartsLeft: number): string | null {
   if (!dartsLeft || remaining <= 0 || remaining > checkoutLimit(outRule) + 60) return null
   const finish = suggestCheckout({ remaining, outRule, maxDarts: dartsLeft })

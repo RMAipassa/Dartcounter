@@ -7,7 +7,7 @@ import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { rememberActiveMatch, subscribeToRoom } from '@/lib/room-session'
 import type { AutodartsPendingTurn, Dart, MatchSnapshot, Player, PlayerStats, RoomSnapshot } from '@/lib/types'
-import { checkoutHint, suggestCheckout, type OutRule } from '@/lib/checkout'
+import { visitCheckoutHint, suggestCheckout, type OutRule } from '@/lib/checkout'
 import { dartLabel, toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
 import { applyMatchTurn } from '../../../../../../src/game/turn'
 import DartKeypad from '@/components/DartKeypad'
@@ -269,7 +269,8 @@ export default function GamePage() {
   const outRule: OutRule | null = isX01 ? (settings.doubleOut ? 'DOUBLE' : settings.masterOut ? 'MASTER' : 'ANY')
     : isPractice && (settings.practiceMode === 'X01' || settings.practiceMode === 'RANDOM_CHECKOUT') ? 'DOUBLE' : null
   const checkoutMax = outRule === 'DOUBLE' ? 170 : 180
-  const enteredDarts = visitDarts(darts, pendingCapture?.darts.length)
+  const detectedDarts = pendingCapture?.darts.length
+  const enteredDarts = useMemo(() => visitDarts(darts, detectedDarts), [darts, detectedDarts])
   const preview = canEditNow && (perDartOnly || entryMode === 'PER_DART') && enteredDarts.length > 0 &&
       currentLegPlayer && settings && leg
     ? {
@@ -280,7 +281,7 @@ export default function GamePage() {
           input: { mode: 'PER_DART', darts: enteredDarts },
           legMeta: { setNumber: leg.setNumber, legNumber: leg.legNumber },
         }),
-        dartsLeft: 3 - enteredDarts.length,
+        darts: enteredDarts,
       }
     : null
   const settingsSummary = settings
@@ -1592,23 +1593,26 @@ function PlayerPanel({
   match: MatchSnapshot | undefined
   stats: PlayerStats | undefined
   outRule: OutRule | null
-  preview: (ReturnType<typeof applyMatchTurn> & { dartsLeft: number }) | null
+  preview: (ReturnType<typeof applyMatchTurn> & { darts: Dart[] }) | null
 }) {
   const ps = leg?.players?.find((x) => x.playerId === player.id)
-  const remaining = preview?.remainingAfter ?? ps?.remaining
+  const remainingBefore = ps?.remaining
+  const isInBefore = ps?.isIn
+  const remaining = preview?.remainingAfter ?? remainingBefore
   const settings = match?.settings
   const isX01 = settings?.gameType === 'X01'
   const practice = settings?.gameType === 'PRACTICE'
-  const isIn = preview?.isInAfter ?? ps?.isIn
-  const dartsLeft = preview?.dartsLeft ?? 3
+  const isIn = preview?.isInAfter ?? isInBefore
+  const draftDarts = preview?.darts
+  const dartsLeft = 3 - (draftDarts?.length ?? 0)
   const checkout = useMemo(() => {
     if (preview?.isBust) return 'Bust · score stays the same'
     if (preview?.didCheckout && outRule) return 'Checkout · ready to score'
-    if (match?.status !== 'LIVE' || !outRule || !isIn || remaining === undefined) return null
-    if (isCurrent) return checkoutHint(remaining, outRule, dartsLeft)
-    const finish = suggestCheckout({ remaining, outRule })
+    if (match?.status !== 'LIVE' || !outRule || !isIn || remainingBefore === undefined) return null
+    if (isCurrent) return visitCheckoutHint(remainingBefore, outRule, draftDarts ?? [], isInBefore)
+    const finish = suggestCheckout({ remaining: remainingBefore, outRule })
     return finish ? `Checkout: ${finish.labels.join(' → ')}` : null
-  }, [match?.status, outRule, isIn, remaining, dartsLeft, isCurrent, preview?.isBust, preview?.didCheckout])
+  }, [match?.status, outRule, isIn, isInBefore, remainingBefore, draftDarts, isCurrent, preview?.isBust, preview?.didCheckout])
   const playerTurns = leg?.turns.filter((turn) => turn.playerId === player.id) ?? []
   const recent = playerTurns.slice(-3)
   const thrown = playerTurns.reduce((sum, turn) => sum + (Array.isArray(turn.input?.darts) ? turn.input.darts.length : 3), 0)

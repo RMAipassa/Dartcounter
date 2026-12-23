@@ -5,7 +5,7 @@ import { useParams } from 'next/navigation'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { dartLabel, toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
-import { checkoutHint } from '@/lib/checkout'
+import { visitCheckoutHint } from '@/lib/checkout'
 import { applyX01Turn } from '../../../../../src/game/x01'
 import type { AutodartsRoomState, Dart } from '@/lib/types'
 import DartKeypad from '@/components/DartKeypad'
@@ -81,14 +81,15 @@ export default function DailyCheckoutGamePage() {
   const [boardVisit, setBoardVisit] = useState<number | 'SCORED' | 'INTERRUPTED' | null>(null)
   const boardCaptureRef = useRef<BoardCapture | null>(null)
   const watchBoardForRun = view?.dateKey === dateKey && remaining != null && remaining > 0
-  const enteredDarts = visitDarts(darts, typeof boardVisit === 'number' ? boardVisit : undefined)
+  const detectedDarts = typeof boardVisit === 'number' ? boardVisit : undefined
+  const enteredDarts = useMemo(() => visitDarts(darts, detectedDarts), [darts, detectedDarts])
   const preview = remaining && enteredDarts.length > 0 ? applyDailyVisit(remaining, enteredDarts) : null
   const shownRemaining = preview?.remainingAfter ?? remaining
   const hint = useMemo(() => {
     if (preview?.isBust) return 'Bust · score stays the same'
     if (preview?.didCheckout) return 'Checkout · ready to score'
-    return shownRemaining ? checkoutHint(shownRemaining, 'DOUBLE', 3 - enteredDarts.length) : null
-  }, [shownRemaining, preview?.isBust, preview?.didCheckout, enteredDarts.length])
+    return remaining ? visitCheckoutHint(remaining, 'DOUBLE', enteredDarts) : null
+  }, [remaining, preview?.isBust, preview?.didCheckout, enteredDarts])
 
   useEffect(() => {
     const request = new AbortController()
