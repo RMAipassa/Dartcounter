@@ -8,7 +8,7 @@ import { getSocket } from '@/lib/socket'
 import { rememberActiveMatch, subscribeToRoom } from '@/lib/room-session'
 import type { AutodartsPendingTurn, Dart, MatchSnapshot, Player, PlayerStats, RoomSnapshot } from '@/lib/types'
 import { checkoutHint, suggestCheckout, type OutRule } from '@/lib/checkout'
-import { toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
+import { dartLabel, toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
 import { applyMatchTurn } from '../../../../../../src/game/turn'
 import DartKeypad from '@/components/DartKeypad'
 import AutodartsBoardControls from '@/components/AutodartsBoardControls'
@@ -555,7 +555,7 @@ export default function GamePage() {
         setEntryMode('PER_DART')
         updateDarts(toEditorDarts(parsed))
         voicePendingSubmitRef.current = { mode: 'PER_DART', darts: parsed }
-        setToast(`Voice captured: ${parsed.map((d: Dart) => dartToLabel(d)).join(', ')}`)
+        setToast(`Voice captured: ${parsed.map((d) => dartLabel(d)).join(', ')}`)
         setTimeout(() => setToast(null), 1800)
         if (shouldSubmit) {
           void submitTurn({ mode: 'PER_DART', darts: parsed })
@@ -650,7 +650,7 @@ export default function GamePage() {
             <span className="pill">Device: {autodarts?.deviceId ?? 'none'}</span>
             <span className="pill">Active player board: {autodartsActivePlayerName ?? 'none'}</span>
              {perDartOnly ? <span className="pill" style={{ color: 'var(--accent)' }}>Per-dart entry</span> : null}
-            {autodartsLastDart ? <span className="pill">Last dart: {dartToLabel(autodartsLastDart)}</span> : null}
+            {autodartsLastDart ? <span className="pill">Last dart: {dartLabel(autodartsLastDart)}</span> : null}
             <button className="btn" onClick={() => void toggleVoiceInput()} disabled={finished}>
               {voiceListening ? 'Stop voice' : 'Voice input'}
             </button>
@@ -674,7 +674,7 @@ export default function GamePage() {
             <span className="pill">Buffer {autodartsBufferPlayerName ? `(${autodartsBufferPlayerName})` : ''}</span>
             {autodartsBuffer.map((d, i) => (
               <span key={`${d.segment}-${d.multiplier}-${i}`} className="pill" style={{ color: 'var(--text)' }}>
-                {dartToLabel(d)}
+                {dartLabel(d)}
               </span>
             ))}
             {autodartsBufferReady ? (
@@ -959,14 +959,6 @@ function dartPoints(d: Dart): number {
   if (d.multiplier === 0) return 0
   if (d.segment === 25) return d.multiplier === 2 ? 50 : 25
   return d.segment * d.multiplier
-}
-
-function dartToLabel(d: Dart): string {
-  if (d.multiplier === 0) return 'MISS'
-  if (d.segment === 25) return d.multiplier === 2 ? 'DB' : 'SB'
-  if (d.multiplier === 3) return `T${d.segment}`
-  if (d.multiplier === 2) return `D${d.segment}`
-  return `${d.segment}`
 }
 
 function sameDarts(a: DartSlot[], b: DartSlot[]): boolean {

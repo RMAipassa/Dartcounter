@@ -2,13 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import type { Dart } from '@/lib/types'
-import type { DartSlot } from '@/lib/dart-entry'
-
-function dartLabel(dart: Dart) {
-  if (!dart.multiplier) return 'Miss'
-  if (dart.segment === 25) return dart.multiplier === 2 ? 'Bull' : 'Outer bull'
-  return `${dart.multiplier === 3 ? 'T' : dart.multiplier === 2 ? 'D' : ''}${dart.segment}`
-}
+import { dartLabel, type DartSlot } from '@/lib/dart-entry'
 
 export default function DartKeypad({ darts, onDartChange, revision }: {
   darts: DartSlot[]

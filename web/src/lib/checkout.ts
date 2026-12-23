@@ -1,5 +1,6 @@
 import type { Dart } from './types'
 import { DOUBLE_OUT_CHART } from './double-out-chart'
+import { dartLabel } from './dart-entry'
 
 export type OutRule = 'ANY' | 'DOUBLE' | 'MASTER'
 
@@ -12,13 +13,6 @@ function dartPoints(d: Dart): number {
   if (d.multiplier === 0) return 0
   if (d.segment === 25) return d.multiplier === 2 ? 50 : 25
   return d.segment * d.multiplier
-}
-
-function dartLabel(d: Dart): string {
-  if (d.segment === 25) return d.multiplier === 2 ? 'DB' : 'SB'
-  if (d.multiplier === 3) return `T${d.segment}`
-  if (d.multiplier === 2) return `D${d.segment}`
-  return `S${d.segment}`
 }
 
 function isFinishingDart(d: Dart, outRule: OutRule): boolean {
@@ -40,7 +34,7 @@ function allDarts(): Dart[] {
 }
 
 const DARTS = allDarts()
-const DARTS_BY_LABEL = new Map(DARTS.map((dart) => [dartLabel(dart), dart]))
+const DARTS_BY_LABEL = new Map(DARTS.map((dart) => [dartLabel(dart, 'S'), dart]))
 const DARTS_BY_POINTS = new Map<number, Dart[]>()
 for (const dart of DARTS) {
   const points = dartPoints(dart)
@@ -149,7 +143,7 @@ export function suggestCheckout(args: {
   const best = results[0]
   return {
     darts: best,
-    labels: best.map(dartLabel),
+    labels: best.map((dart) => dartLabel(dart, 'S')),
   }
 }
 
@@ -181,5 +175,5 @@ export function checkoutHint(remaining: number, outRule: OutRule, dartsLeft: num
     a.leave - b.leave,
   )
   const setup = setups[0]
-  return setup ? `Setup: ${dartLabel(setup.dart)} → ${setup.leave} left` : null
+  return setup ? `Setup: ${dartLabel(setup.dart, 'S')} → ${setup.leave} left` : null
 }

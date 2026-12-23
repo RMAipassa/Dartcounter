@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
-import { toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
+import { dartLabel, toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
 import { checkoutHint } from '@/lib/checkout'
 import { applyX01Turn } from '../../../../../src/game/x01'
 import type { AutodartsRoomState, Dart } from '@/lib/types'
@@ -325,7 +325,7 @@ export default function DailyCheckoutGamePage() {
           {turns.map((t) => (
             <div key={t.visit} className="row">
               <span className="pill">Visit {t.visit}</span>
-              <span className="pill">Darts: {t.darts.map((d) => dartToLabel(d)).join(', ')}</span>
+              <span className="pill">Darts: {t.darts.map((d) => dartLabel(d, 'S')).join(', ')}</span>
               <span className="pill">Entered: {t.entered}</span>
               <span className="pill">Applied: {t.applied}</span>
               <span className="pill">Thrown: {t.dartsThrown}</span>
@@ -395,14 +395,6 @@ function applyDailyVisit(remainingBefore: number, darts: Dart[]) {
     ...applied,
     dartsThrown: applied.checkoutDartIndex === null ? darts.length : applied.checkoutDartIndex + 1,
   }
-}
-
-function dartToLabel(d: Dart): string {
-  if (!d || d.multiplier === 0) return 'MISS'
-  if (d.segment === 25 && d.multiplier === 1) return 'SB'
-  if (d.segment === 25 && d.multiplier === 2) return 'DB'
-  if (d.multiplier === 1) return `S${d.segment}`
-  return `${d.multiplier === 2 ? 'D' : 'T'}${d.segment}`
 }
 
 async function loadView(
