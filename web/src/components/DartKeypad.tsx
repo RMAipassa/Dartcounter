@@ -29,7 +29,7 @@ export default function DartKeypad({ darts, onDartChange, revision }: {
   return (
     <div className="dartKeypad">
       <div className="dartSlots" role="group" aria-label="Select a dart to edit">
-        {darts.map((dart, index) => <button key={index} type="button" className="btn" aria-pressed={cursor === index} onClick={() => setCursor(index)}>Dart {index + 1}: {dart ? dartLabel(dart) : '–'}</button>)}
+        {darts.map((dart, index) => <button key={index} type="button" className="btn" data-filled={dart !== null} aria-pressed={cursor === index} onClick={() => setCursor(index)}>Dart {index + 1}: {dart ? dartLabel(dart) : '–'}</button>)}
       </div>
       <div className="multTabs" role="group" aria-label="Dart multiplier">
         {([[1, 'Single'], [2, 'Double'], [3, 'Treble']] as const).map(([value, label]) => (
