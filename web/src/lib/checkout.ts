@@ -80,6 +80,15 @@ function preFinishDartPenalty(path: Dart[]): number {
   return penalty
 }
 
+function chartCheckout(remaining: number, outRule: OutRule): CheckoutSuggestion | null {
+  const route = outRule === 'DOUBLE' ? DOUBLE_OUT_CHART[remaining] : undefined
+  if (!route) return null
+
+  const labels = route.split(' ')
+  const darts = labels.map((label) => DARTS_BY_LABEL.get(label))
+  return darts.every((dart) => dart !== undefined) ? { darts, labels } : null
+}
+
 export function suggestCheckout(args: {
   remaining: number
   outRule: OutRule
@@ -91,14 +100,8 @@ export function suggestCheckout(args: {
 
   const maxDarts = Math.min(3, args.maxDarts ?? 3)
   const outRule = args.outRule
-  const chartRoute = outRule === 'DOUBLE' ? DOUBLE_OUT_CHART[remaining] : undefined
-  if (chartRoute) {
-    const labels = chartRoute.split(' ')
-    if (labels.length <= maxDarts) {
-      const darts = labels.map((label) => DARTS_BY_LABEL.get(label))
-      if (darts.every((dart) => dart !== undefined)) return { darts, labels }
-    }
-  }
+  const chart = chartCheckout(remaining, outRule)
+  if (chart && chart.darts.length <= maxDarts) return chart
 
   const results: Dart[][] = []
 
@@ -159,7 +162,13 @@ export function checkoutHint(remaining: number, outRule: OutRule, dartsLeft: num
   const finish = suggestCheckout({ remaining, outRule, maxDarts: dartsLeft })
   if (finish) return `Checkout: ${finish.labels.join(' → ')}`
 
-  // If there's no finish this visit, suggest a shot that leaves a finish for the next one.
+  const chart = chartCheckout(remaining, outRule)
+  if (chart) {
+    const leave = remaining - dartPoints(chart.darts[0])
+    return `Setup: ${chart.labels[0]} → ${leave} left`
+  }
+
+  // For scores that aren't on the chart, try to leave a finish for the next visit.
   const setups = DARTS.flatMap((dart) => {
     const leave = remaining - dartPoints(dart)
     const nextFinish = suggestCheckout({ remaining: leave, outRule })
