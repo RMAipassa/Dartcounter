@@ -11,6 +11,7 @@ import { checkoutHint, suggestCheckout, type OutRule } from '@/lib/checkout'
 import { toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
 import { applyMatchTurn } from '../../../../../../src/game/turn'
 import DartKeypad from '@/components/DartKeypad'
+import AutodartsBoardControls from '@/components/AutodartsBoardControls'
 import { ScoringHeader, ScoringMenu, ScoringMenuContext, ScoringMenuSection } from '@/components/ScoringScreen'
 import Icon from '@/components/Icon'
 import { NameMark } from '@/components/NameRow'
@@ -234,7 +235,9 @@ export default function GamePage() {
   const autodartsActivePlayerName = autodartsActiveUserId
     ? (snap?.clients ?? []).find((c) => c.userId === autodartsActiveUserId)?.name ?? null
     : null
-  const isHost = Boolean(socketId && snap?.clients.some((client) => client.socketId === socketId && client.isHost))
+  const scoringClient = snap?.clients.find((client) => client.socketId === socketId)
+  const isHost = Boolean(scoringClient?.isHost)
+  const showBoardControls = autodarts?.supportsBoardControls && autodartsActiveUserId && scoringClient?.userId === autodartsActiveUserId
   function controls(playerId: string) {
     return Boolean(socketId && snap?.controllerSocketIdByPlayerId?.[playerId] === socketId)
   }
@@ -254,6 +257,7 @@ export default function GamePage() {
     autodartsBufferPlayerId === currentPlayer?.id
   const boardStatus = autodarts?.status !== 'CONNECTED' ? null
     : pendingCapture?.boardCleared ? 'Darts removed'
+    : autodartsBufferReason === 'RESET' ? 'Board capture cleared. Score this visit manually if needed.'
     : autodartsControllingTurn ? 'Review your darts, then remove them to score.' : 'Autodarts connected'
   const canEditNow = match?.status === 'LIVE' && canSubmitByControl
   const canSubmitNow = canEditNow && (!autodartsControllingTurn || autodartsBufferReady)
@@ -761,6 +765,9 @@ export default function GamePage() {
 
       <ScoringMenu>
       {scoringTools}
+      {showBoardControls ? <ScoringMenuSection title="Autodarts board">
+        <AutodartsBoardControls serverUrl={serverUrl} disabled={submitting} />
+      </ScoringMenuSection> : null}
       <ScoringMenuSection title="Visit history" hint={`${leg?.turns?.length ?? 0} this leg`}>
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
           <div>

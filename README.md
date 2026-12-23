@@ -108,6 +108,8 @@ Run `npm run test:recovery` after installing the server and web dependencies to 
 
 The board address is saved with your Dartcounter account. This setup runs in Dartcounter and needs no environment settings, separate bridge, pairing key or Autodarts credentials.
 
+**Calibrate board** and **Reset detection** are available under **Account → Boards** and **Game menu → Autodarts board** for a saved Board Manager address. Remove the darts first. Use **Reset detection** if the board stays stuck on takeout. If a visit was already captured, review and submit it manually if needed.
+
 ### Autodarts configuration and bridge contract
 
 These settings are for external bridges and mock testing. If you have an existing external bridge, its board ID and credentials are available under **External Autodarts bridge** in **Account → Boards**. An address saved in **Board Manager address** takes precedence.
@@ -139,18 +141,18 @@ These settings are for external bridges and mock testing. If you have an existin
   - 3 darts are collected, or
   - bust/checkout is reached early, or
   - the local bridge reports takeout for a partial visit.
-- Players must review and manually submit the captured turn (to account for board misreads).
+- Players review the visit before pulling the darts. Takeout applies the reviewed visit; after a board reset, any captured draft can still be scored manually.
 - While autodarts is connected, total-mode submissions are blocked; turns must be submitted as per-dart (autodarts + corrections).
-- After a turn is `ready`, additional autodarts darts are ignored until the player submits or clears the pending turn.
+- A capture accepts up to three darts and stops on takeout. After a board reset, the next detected dart starts a new capture.
 - `REAL` mode expects a local/remote bridge with this contract:
   - `POST /api/session/connect` -> `{ ok: true, sessionId }`
-  - `POST /api/session/events` -> `{ ok: true, events }`, where events are `{ id, segment, multiplier }` or `{ id, type: 'TAKEOUT' }`
+  - `POST /api/session/events` -> `{ ok: true, events }`, where events are `{ id, segment, multiplier }`, `{ id, type: 'TAKEOUT' }`, or `{ id, type: 'RESET' }`
   - `POST /api/session/disconnect` -> `{ ok: true }`
 - Mock bridge helper endpoint (for manual tests):
   - `POST /api/session/inject` -> injects a dart for a session
 - In `REAL` mode, binding is per-user (account-scoped):
   - each authenticated user saves `autodartsDeviceId` via `POST /api/auth/autodarts`
-  - during live play, the server auto-binds the current player's saved board. Daily Checkout uses the signed-in player's board and reconnects for each visit.
+  - during live play, the server auto-binds the current player's saved board. Daily Checkout uses the signed-in player's board.
 
 Default script behavior:
 - `run-dev.cmd`: REAL mode enabled, mock binding/darts allowed.

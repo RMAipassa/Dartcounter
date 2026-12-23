@@ -39,7 +39,10 @@ async function exerciseBoard(t, source) {
       child.kill()
       await exited
     }))
-    if (board) await new Promise((resolve) => board.close(resolve))
+    if (board) {
+      board.closeAllConnections()
+      await new Promise((resolve) => board.close(resolve))
+    }
     await rm(cwd, { recursive: true, force: true })
   })
 
@@ -59,7 +62,21 @@ async function exerciseBoard(t, source) {
 
   const dart = { segment: { number: 20, multiplier: 3 } }
   let state = { running: true, numThrows: 1, throws: [dart] }
+  const boardCommands = []
   board = createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/api/reset') {
+      boardCommands.push(req.url)
+      // Some board versions only report that the throws list emptied.
+      state = { running: true, status: 'throw', throws: [] }
+      res.writeHead(204).end()
+      return
+    }
+    if (req.method === 'POST' && req.url === '/api/config/calibration/auto') {
+      boardCommands.push(req.url)
+      state = { running: false, status: 'calibrating', event: 'calibrationStarted' }
+      board.emit('calibrating', res)
+      return
+    }
     assert.equal(req.method, 'GET')
     assert.equal(req.url, '/api/state')
     res.setHeader('content-type', 'application/json')
@@ -95,6 +112,7 @@ async function exerciseBoard(t, source) {
   const login = await post(`${serverUrl}/api/auth/register`, { email: 'player@example.test', password: 'autodarts-test-01' })
   assert.equal(login.ok, true)
   const boardSettings = `${serverUrl}/api/auth/autodarts-board`
+  const boardCommand = `${boardSettings}/command`
   if (bridgeUrl) {
     const rejected = await post(`${bridgeUrl}/api/session/connect`, { deviceId: 'local-board', token: 'wrong-key' })
     assert.equal(rejected.message, 'BRIDGE_BOARD_PAIRING_MISMATCH')
@@ -102,6 +120,7 @@ async function exerciseBoard(t, source) {
     assert.equal((await post(`${serverUrl}/api/auth/autodarts-credentials`, { token: 'test-pairing-key' }, login.token)).ok, true)
   } else {
     assert.equal((await post(boardSettings, { boardUrl })).message, 'Not authenticated')
+    assert.equal((await post(boardCommand, { action: 'reset' })).message, 'Not authenticated')
     assert.equal((await post(boardSettings, { boardUrl: 'file:///tmp/board' }, login.token)).ok, false)
 
     const forwarded = { 'x-forwarded-host': 'dartcounter.example' }
@@ -110,6 +129,7 @@ async function exerciseBoard(t, source) {
     assert.equal(requested.user.autodartsBoardUrl, null)
     assert.equal(requested.user.autodartsPendingBoardUrl, boardUrl)
     assert.match((await post(`${boardSettings}/test`, {}, login.token)).message, /waiting for host approval/)
+    assert.match((await post(boardCommand, { action: 'reset' }, login.token)).message, /waiting for host approval/)
 
     const reviews = `${boardSettings}/requests`
     const review = `${reviews}/${login.user.id}`
@@ -125,6 +145,9 @@ async function exerciseBoard(t, source) {
     const stale = await post(review, { boardUrl: `${boardUrl}/wrong`, approve: true }, operator.token)
     assert.equal(stale.ok, false)
     assert.equal((await post(review, { boardUrl, approve: true }, operator.token)).ok, true)
+    assert.equal((await post(boardCommand, { action: 'reset', boardUrl }, login.token)).ok, false)
+    assert.equal((await post(boardCommand, { action: 'reset' }, operator.token)).ok, false)
+    assert.deepEqual(boardCommands, [])
 
     const data = JSON.parse(await readFile(path.join(cwd, 'data', 'auth-store.json'), 'utf8'))
     const stored = data.users.find((user) => user.id === login.user.id)
@@ -162,7 +185,9 @@ async function exerciseBoard(t, source) {
   })
   const connected = snapshotWhere((s) => s.room.autodarts.status === 'CONNECTED')
   await emit('lobby:startGame', { hostSecret: room.hostSecret, startingPlayerIndex: 0 })
-  assert.equal((await connected).room.autodartsPending, null)
+  const connectedRoom = (await connected).room
+  assert.equal(connectedRoom.autodartsPending, null)
+  assert.equal(connectedRoom.autodarts.supportsBoardControls, !bridgeUrl)
 
   state = { running: true, numThrows: 0 }
   // Wait for Dartcounter's board reader to observe the empty board.
@@ -224,6 +249,30 @@ async function exerciseBoard(t, source) {
   assert.deepEqual(removedFull.darts, secondPending.darts)
   const staleTakeout = await socket.timeout(3000).emitWithAck('game:submitTurn', automatic)
   assert.equal(staleTakeout.code, 'STALE_AUTODARTS_CAPTURE')
+
+  await emit('game:submitTurn', { darts: removedFull.darts, autodarts: { captureId: removedFull.id, onTakeout: true } })
+  const stuckTakeout = snapshotWhere((s) => s.room.autodartsPending?.id && s.room.autodartsPending.id !== removedFull.id)
+  state = { running: true, status: 'throw', event: 'throwDetected', throws: [{ segmentNumber: 1, multiplier: 1 }] }
+  const stuckPending = (await stuckTakeout).room.autodartsPending
+  const reset = snapshotWhere((s) => s.room.autodartsPending?.reason === 'RESET')
+  if (bridgeUrl) {
+    // Reset from Board Manager itself rather than from Dartcounter when using a bridge.
+    state = { running: true, status: 'throw', event: 'manualReset' }
+  } else {
+    assert.equal((await post(boardCommand, { action: 'reset' }, login.token)).ok, true)
+    assert.deepEqual(boardCommands, ['/api/reset'])
+  }
+  const paused = await reset
+  assert.equal(paused.room.autodartsPending.id, stuckPending.id)
+  assert.equal(paused.room.autodartsPending.boardCleared, false)
+  assert.equal(paused.room.autodartsPending.ready, true)
+  assert.equal(paused.match.leg.turns.length, 2)
+
+  const visit = { darts: [{ segment: 2, multiplier: 1 }], autodarts: { captureId: stuckPending.id, onTakeout: true } }
+  assert.equal((await socket.timeout(3000).emitWithAck('game:submitTurn', visit)).code, 'AUTODARTS_TAKEOUT_PENDING')
+  const recovered = snapshotWhere((s) => s.match.leg.turns.length === 3)
+  await emit('game:submitTurn', { ...visit, autodarts: { ...visit.autodarts, onTakeout: false } })
+  assert.equal((await recovered).match.leg.players[0].remaining, 109)
 
   if (!bridgeUrl) {
     const replacement = await post(boardSettings, { boardUrl: 'http://127.0.0.1:3180' }, login.token, { 'x-forwarded-host': 'dartcounter.example' })
@@ -309,7 +358,7 @@ async function exerciseBoard(t, source) {
     state = { running: true, throws: [] }
     const dailyConnection = boardUpdate('day-first-visit', (update) => update.status === 'CONNECTED')
     await emit('dailyCheckout:autodartsWatch', { authToken: login.token, captureId: 'day-first-visit' })
-    await dailyConnection
+    assert.equal((await dailyConnection).supportsBoardControls, true)
 
     const dailyDart = boardUpdate('day-first-visit', (update) => update.type === 'DART')
     state = { running: true, throws: [{ segmentNumber: 20, multiplier: 2 }] }
@@ -326,6 +375,25 @@ async function exerciseBoard(t, source) {
     const nextDailyDart = boardUpdate('day-next-visit', (update) => update.type === 'DART')
     state = { running: true, throws: [{ segmentNumber: 1, multiplier: 1 }] }
     assert.deepEqual((await nextDailyDart).dart, { segment: 1, multiplier: 1 })
+
+    const calibrationUpdate = boardUpdate('day-next-visit', (update) => update.type === 'RESET' || update.type === 'TAKEOUT')
+    const started = once(board, 'calibrating', { signal: AbortSignal.timeout(3000) })
+    const calibration = post(boardCommand, { action: 'calibrate' }, login.token)
+    const [response] = await started
+    try {
+      const concurrent = await post(boardCommand, { action: 'reset' }, login.token)
+      assert.match(concurrent.message, /already processing/)
+    } finally {
+      state = { running: true, status: 'throw', event: 'calibrationFinished' }
+      response.writeHead(204).end()
+    }
+    assert.equal((await calibration).ok, true)
+    assert.equal((await calibrationUpdate).type, 'RESET')
+    assert.deepEqual(boardCommands, ['/api/reset', '/api/config/calibration/auto'])
+
+    const afterCalibration = boardUpdate('day-next-visit', (update) => update.type === 'DART')
+    state = { running: true, status: 'throw', event: 'throwDetected', throws: [{ segmentNumber: 8, multiplier: 2 }] }
+    assert.deepEqual((await afterCalibration).dart, { segment: 8, multiplier: 2 })
     socket.emit('dailyCheckout:autodartsStop', { captureId: 'day-next-visit' })
   }
 }

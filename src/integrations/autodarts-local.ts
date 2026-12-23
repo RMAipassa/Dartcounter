@@ -1,7 +1,15 @@
 import { z } from 'zod'
 import type { Dart } from '../game/types'
 
-export type BoardInput = Dart | { type: 'TAKEOUT' }
+export type BoardInput = Dart | { type: 'TAKEOUT' | 'RESET' }
+
+const boardCommandPaths = {
+  calibrate: '/api/config/calibration/auto',
+  reset: '/api/reset',
+}
+type BoardState = Awaited<ReturnType<typeof readBoardState>>
+const activeBoardCommands = new Set<string>()
+const boardWatchers = new Map<string, Set<(state: BoardState | null) => void>>()
 
 const stateSchema = z.object({
   running: z.boolean(),
@@ -34,17 +42,58 @@ async function readBoardState(stateUrl: URL, signal?: AbortSignal) {
   const result = stateSchema.safeParse(await response.json().catch(() => null))
   if (!result.success) throw new Error('BRIDGE_BOARD_INVALID_STATE')
   const state = result.data
-  if (!state.running) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
   const event = boardMarker(state.event)
   const status = boardMarker(state.status)
-  if (!state.throws && state.numThrows !== 0 && event !== 'takeoutfinished' && status !== 'takeoutinprogress') {
+  const maintenance = status === 'calibrating' || event === 'calibrationstarted' ||
+    event === 'calibrationfinished' || event === 'manualreset'
+  if (state.running && !state.throws && state.numThrows !== 0 && !maintenance &&
+      event !== 'takeoutfinished' && status !== 'takeoutinprogress') {
     throw new Error('BRIDGE_BOARD_INVALID_STATE')
   }
-  return { event, status, throws: state.numThrows === 0 ? [] : state.throws ?? [] }
+  return { event, status, running: state.running, maintenance, throws: state.numThrows === 0 ? [] : state.throws ?? [] }
 }
 
 export async function testLocalBoard(boardUrl: URL): Promise<void> {
-  await readBoardState(new URL('/api/state', boardUrl))
+  const state = await readBoardState(new URL('/api/state', boardUrl))
+  if (!state.running) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
+}
+
+function boardIsEmpty(state: BoardState): boolean {
+  return state.throws.length === 0 && state.status !== 'takeoutinprogress' && state.status !== 'takeout'
+}
+
+export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boardCommandPaths): Promise<void> {
+  const origin = boardUrl.origin
+  if (activeBoardCommands.has(origin)) throw new Error('BOARD_COMMAND_BUSY')
+  activeBoardCommands.add(origin)
+  let boardMayHaveChanged = false
+  let stateAfterCommand: BoardState | null = null
+  try {
+    // Board settings are approved separately; check that the saved address still responds as Board Manager.
+    const stateUrl = new URL('/api/state', boardUrl)
+    const state = await readBoardState(stateUrl)
+    if (state.status === 'calibrating') throw new Error('BOARD_COMMAND_BUSY')
+
+    boardMayHaveChanged = true
+    const response = await fetch(new URL(boardCommandPaths[action], boardUrl), {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(action === 'calibrate' ? 60_000 : 10_000),
+    }).catch(() => { throw new Error('BOARD_COMMAND_UNCONFIRMED') })
+    void response.body?.cancel().catch(() => undefined)
+    if (!response.ok) {
+      boardMayHaveChanged = response.status >= 500
+      throw new Error(response.status === 404 || response.status === 405 ? 'BOARD_COMMAND_UNSUPPORTED' : 'BOARD_COMMAND_REJECTED')
+    }
+    // Let polling resume from the cleared state before telling the player to throw again.
+    stateAfterCommand = await readBoardState(stateUrl).catch(() => null)
+  } finally {
+    activeBoardCommands.delete(origin)
+    // A command can clear the board even if its response was lost. Never interpret that as a scored takeout.
+    if (boardMayHaveChanged) {
+      for (const reset of boardWatchers.get(origin) ?? []) reset(stateAfterCommand)
+    }
+  }
 }
 
 function toDart(raw: unknown): Dart | null {
@@ -68,26 +117,60 @@ export async function watchLocalBoard(
   onInput: (input: BoardInput) => void,
   onError: (message: string) => void,
 ): Promise<() => void> {
+  const origin = boardUrl.origin
   const stateUrl = new URL('/api/state', boardUrl)
   const controller = new AbortController()
   let previousState = await readBoardState(stateUrl, controller.signal)
+  if (!previousState.running && previousState.status !== 'calibrating') throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
   let throwsSeen = previousState.throws.length
   // Board Manager retains the previous visit in /api/state until the darts are pulled.
   let resumeOn: 'EMPTY_BOARD' | 'NEXT_THROW' | null = throwsSeen > 0 ? 'EMPTY_BOARD' : null
   let capturedDart = false
+  let resetRevision = 0
   let timer: NodeJS.Timeout
+  const watchers = boardWatchers.get(origin) ?? new Set<(state: BoardState | null) => void>()
+  watchers.add(onBoardCommand)
+  boardWatchers.set(origin, watchers)
+
+  function resetCapture(resume: typeof resumeOn) {
+    if (capturedDart) onInput({ type: 'RESET' })
+    capturedDart = false
+    throwsSeen = 0
+    resumeOn = resume
+  }
+
+  function onBoardCommand(state: BoardState | null) {
+    resetRevision += 1
+    if (!state) {
+      resetCapture('EMPTY_BOARD')
+      return
+    }
+
+    previousState = state
+    const clearReported = state.maintenance || state.event === 'takeoutfinished'
+    resetCapture(boardIsEmpty(state) ? null : clearReported ? 'NEXT_THROW' : 'EMPTY_BOARD')
+  }
 
   async function poll() {
+    const revision = resetRevision
+    const interrupted = () => controller.signal.aborted || revision !== resetRevision || activeBoardCommands.has(origin)
     try {
+      if (interrupted()) return
       const state = await readBoardState(stateUrl, controller.signal)
-      if (controller.signal.aborted) return
+      if (interrupted()) return
 
       const { event, status, throws } = state
       const takeoutFinished =
         (event === 'takeoutfinished' && previousState.event !== 'takeoutfinished') ||
         (status === 'throw' && previousState.status === 'takeoutinprogress')
-      const boardEmpty = throws.length === 0 && status !== 'takeoutinprogress' && status !== 'takeout'
+      const boardEmpty = boardIsEmpty(state)
       previousState = state
+
+      if (!state.running && status !== 'calibrating') throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
+      if (state.maintenance) {
+        resetCapture(throws.length === 0 ? null : 'NEXT_THROW')
+        return
+      }
 
       if (takeoutFinished || boardEmpty) {
         if (capturedDart) onInput({ type: 'TAKEOUT' })
@@ -108,18 +191,24 @@ export async function watchLocalBoard(
         // Partial takeout and changes to existing segments must not replay darts.
         throwsSeen = Math.max(throwsSeen, throws.length)
       }
-
-      timer = setTimeout(poll, 200)
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!interrupted()) {
+        stop()
         onError(error instanceof Error ? error.message : 'BRIDGE_BOARD_UNREACHABLE')
       }
+    } finally {
+      if (!controller.signal.aborted) timer = setTimeout(poll, 200)
     }
   }
 
-  timer = setTimeout(poll, 200)
-  return () => {
+  function stop() {
+    if (controller.signal.aborted) return
     controller.abort()
     clearTimeout(timer)
+    watchers.delete(onBoardCommand)
+    if (watchers.size === 0) boardWatchers.delete(origin)
   }
+
+  timer = setTimeout(poll, 200)
+  return stop
 }

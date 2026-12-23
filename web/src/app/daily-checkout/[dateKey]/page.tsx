@@ -9,6 +9,7 @@ import { checkoutHint } from '@/lib/checkout'
 import { applyX01Turn } from '../../../../../src/game/x01'
 import type { AutodartsRoomState, Dart } from '@/lib/types'
 import DartKeypad from '@/components/DartKeypad'
+import AutodartsBoardControls from '@/components/AutodartsBoardControls'
 import { ScoringHeader, ScoringMenu, ScoringMenuSection } from '@/components/ScoringScreen'
 
 type DailyRow = {
@@ -42,11 +43,13 @@ type Turn = {
 }
 
 type Run = { turns: Turn[]; remaining: number | null }
-type BoardState = Pick<AutodartsRoomState, 'status' | 'lastError'>
+type BoardState = Pick<AutodartsRoomState, 'status' | 'lastError' | 'supportsBoardControls'>
+type BoardCapture = { count: number; interruption: 'DISCONNECTED' | 'RESET' | null }
 type BoardUpdate = { captureId: string } & (
   | ({ type: 'STATE' } & BoardState)
   | { type: 'DART'; dart: Dart }
   | { type: 'TAKEOUT' }
+  | { type: 'RESET' }
 )
 
 export default function DailyCheckoutGamePage() {
@@ -76,7 +79,7 @@ export default function DailyCheckoutGamePage() {
   const [boardWatchRevision, setBoardWatchRevision] = useState(0)
   const [boardState, setBoardState] = useState<BoardState | null>(null)
   const [boardVisit, setBoardVisit] = useState<number | 'SCORED' | 'INTERRUPTED' | null>(null)
-  const boardCaptureRef = useRef<{ count: number; needsManualScore: boolean } | null>(null)
+  const boardCaptureRef = useRef<BoardCapture | null>(null)
   const watchBoardForRun = view?.dateKey === dateKey && remaining != null && remaining > 0
   const enteredDarts = visitDarts(darts, typeof boardVisit === 'number' ? boardVisit : undefined)
   const preview = remaining && enteredDarts.length > 0 ? applyDailyVisit(remaining, enteredDarts) : null
@@ -171,25 +174,30 @@ export default function DailyCheckoutGamePage() {
 
     const socket = getSocket(serverUrl)
     const captureId = crypto.getRandomValues(new Uint32Array(2)).join('-')
-    const capture = { count: 0, needsManualScore: false }
+    const capture: BoardCapture = { count: 0, interruption: null }
     boardCaptureRef.current = capture
 
-    function interruptVisit() {
+    function interruptVisit(reason: NonNullable<BoardCapture['interruption']>) {
       if (capture.count === 0) return
-      capture.needsManualScore = true
+      if (capture.interruption !== 'RESET') capture.interruption = reason
       setBoardVisit('INTERRUPTED')
     }
 
     function onUpdate(update: BoardUpdate) {
       if (update.captureId !== captureId || boardCaptureRef.current !== capture) return
       if (update.type === 'STATE') {
-        setBoardState({ status: update.status, lastError: update.lastError })
-        if (update.status === 'ERROR' || update.status === 'DISCONNECTED') interruptVisit()
+        const { status, lastError, supportsBoardControls } = update
+        setBoardState({ status, lastError, supportsBoardControls })
+        if (status === 'ERROR' || status === 'DISCONNECTED') interruptVisit('DISCONNECTED')
         return
       }
-      if (capture.needsManualScore || !runRef.current.remaining) return
+      if (update.type === 'RESET') {
+        interruptVisit('RESET')
+        return
+      }
+      if (capture.interruption === 'DISCONNECTED' || !runRef.current.remaining) return
       if (update.type === 'TAKEOUT') {
-        if (capture.count === 0) return
+        if (capture.count === 0 || capture.interruption) return
         const visit = visitDarts(dartsRef.current, capture.count)
         // Consume this visit before updating the run so repeated takeout events cannot score twice.
         capture.count = 0
@@ -197,9 +205,15 @@ export default function DailyCheckoutGamePage() {
         setBoardVisit('SCORED')
         return
       }
+      const newVisit = capture.interruption === 'RESET'
+      if (newVisit) {
+        capture.count = 0
+        capture.interruption = null
+        setRevision((previous) => previous + 1)
+      }
       if (capture.count >= 3) return
 
-      const draft = dartsRef.current.slice()
+      const draft = newVisit ? toEditorDarts([]) : dartsRef.current.slice()
       draft[capture.count] = update.dart
       capture.count += 1
       editDarts(draft)
@@ -210,12 +224,18 @@ export default function DailyCheckoutGamePage() {
       const socketId = socket.id
       const result = await socket.emitWithAck('dailyCheckout:autodartsWatch', { authToken, captureId })
       if (boardCaptureRef.current !== capture || socket.id !== socketId || result?.ok) return
-      setBoardState({ status: 'ERROR', lastError: result?.message ?? 'Could not connect your Autodarts board.' })
+      setBoardState((previous) => ({
+        status: 'ERROR',
+        lastError: result?.message ?? 'Could not connect your Autodarts board.',
+        supportsBoardControls: previous?.supportsBoardControls ?? false,
+      }))
     }
 
     function onDisconnect() {
-      setBoardState({ status: 'DISCONNECTED', lastError: null })
-      interruptVisit()
+      setBoardState((previous) => ({
+        status: 'DISCONNECTED', lastError: null, supportsBoardControls: previous?.supportsBoardControls ?? false,
+      }))
+      interruptVisit('DISCONNECTED')
     }
 
     socket.on('dailyCheckout:autodartsUpdate', onUpdate)
@@ -277,7 +297,7 @@ export default function DailyCheckoutGamePage() {
           {boardState ? <div className="entryNote" role="status">
             {boardState.status === 'CONNECTED'
               ? boardVisit === 'SCORED' ? 'Darts removed. Visit scored.'
-                : boardVisit === 'INTERRUPTED' ? 'Board connection interrupted. Submit this visit manually.'
+                : boardVisit === 'INTERRUPTED' ? 'Board capture interrupted. Submit this visit manually if needed.'
                   : boardVisit ? `${boardVisit} of 3 darts captured. Review, then remove them to score.` : 'Autodarts connected'
               : boardState.lastError ?? (boardState.status === 'CONNECTING' ? 'Connecting to Autodarts…' : 'Autodarts disconnected')}
           </div> : null}
@@ -291,6 +311,9 @@ export default function DailyCheckoutGamePage() {
       </div>
 
       <ScoringMenu>
+        {boardState?.supportsBoardControls ? <ScoringMenuSection title="Autodarts board">
+          <AutodartsBoardControls serverUrl={serverUrl} disabled={busy} />
+        </ScoringMenuSection> : null}
         <ScoringMenuSection title="Run settings">
           <div className="row">
             <button className="btn" onClick={resetRun} disabled={busy || view == null}>Reset run</button>

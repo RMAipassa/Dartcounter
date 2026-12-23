@@ -1,0 +1,50 @@
+'use client'
+
+import { useRef, useState } from 'react'
+
+type BoardAction = 'calibrate' | 'reset'
+
+export default function AutodartsBoardControls({ serverUrl, disabled = false }: { serverUrl: string; disabled?: boolean }) {
+  const [action, setAction] = useState<BoardAction | null>(null)
+  const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null)
+  const sending = useRef(false)
+
+  async function send(command: BoardAction) {
+    if (disabled || sending.current) return
+    sending.current = true
+    setAction(command)
+    setFeedback(null)
+    try {
+      const token = localStorage.getItem('dc_authToken')
+      if (!token) throw new Error('Sign in to control your Autodarts board.')
+      const response = await fetch(`${serverUrl}/api/auth/autodarts-board/command`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: command }),
+      })
+      const data = await response.json().catch(() => null)
+      if (!response.ok || !data?.ok) throw new Error(data?.message ?? 'Could not send the board command.')
+      setFeedback({ message: data.message, error: false })
+    } catch (error) {
+      setFeedback({ message: error instanceof Error ? error.message : 'Could not send the board command.', error: true })
+    } finally {
+      sending.current = false
+      setAction(null)
+    }
+  }
+
+  return (
+    <div className="col">
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <button type="button" className="btn" disabled={disabled || action !== null} onClick={() => void send('calibrate')}>
+          {action === 'calibrate' ? 'Calibrating…' : 'Calibrate board'}
+        </button>
+        <button type="button" className="btn" disabled={disabled || action !== null} onClick={() => void send('reset')}>
+          {action === 'reset' ? 'Resetting…' : 'Reset detection'}
+        </button>
+      </div>
+      <p className="help">Remove all darts first. Use Reset detection if Autodarts misses their removal.</p>
+      {feedback ? <p className={feedback.error ? 'formError' : 'help'} role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p> : null}
+    </div>
+  )
+}

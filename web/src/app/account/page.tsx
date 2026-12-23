@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import NameRow, { NameMark } from '@/components/NameRow'
 import { SectionPanel, SectionTabs } from '@/components/SectionTabs'
+import AutodartsBoardControls from '@/components/AutodartsBoardControls'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { rememberRoomIdentity } from '@/lib/room-session'
@@ -789,6 +790,8 @@ export default function AccountPage() {
               {me.autodartsBoardUrl ? <button className="btn" disabled={busy} onClick={() => void configureLocalBoard('remove')}>Remove address</button> : null}
               <Link className="btn" href="/autodarts">Setup guide</Link>
             </div>
+            {me.autodartsBoardUrl ? <AutodartsBoardControls serverUrl={serverUrl}
+              disabled={busy || autodartsBoardUrlInput.trim() !== me.autodartsBoardUrl} /> : null}
             {me.autodartsPendingBoardUrl ? <>
               <p className="help">The Dartcounter host can approve <strong>{me.autodartsPendingBoardUrl}</strong> under Account → Boards → Board requests.</p>
               <div className="row">

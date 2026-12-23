@@ -72,7 +72,7 @@ import type { AroundSettings, Dart, GameSettings, PracticeSettings, TurnInput, T
 import { computeAroundLegSnapshot, validateAroundSettings } from './game/around'
 import { computePracticeLegSnapshot, validatePracticeSettings } from './game/practice'
 import { AutodartsService, type AutodartsDartEvent, type AutodartsRoomState, type AutodartsRuntimeMode } from './integrations/autodarts'
-import { testLocalBoard } from './integrations/autodarts-local'
+import { commandLocalBoard, testLocalBoard } from './integrations/autodarts-local'
 import { computeMatchSnapshot, totalTurnsInMatch, validateX01Settings } from './game/x01'
 import { applyMatchTurn } from './game/turn'
 import { computePlayerStats } from './game/stats'
@@ -866,7 +866,9 @@ app.post('/api/auth/autodarts-board/requests/:userId', (req, res) => {
   res.json({ ok: true })
 })
 
-app.post('/api/auth/autodarts-board/test', async (req, res) => {
+const boardCommandSchema = z.strictObject({ action: z.enum(['calibrate', 'reset']) })
+
+app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command'], async (req, res) => {
   const user = requireAuthedUser(req)
   if (!user) {
     res.status(401).json({ ok: false, message: 'Not authenticated' })
@@ -882,17 +884,38 @@ app.post('/api/auth/autodarts-board/test', async (req, res) => {
     return
   }
 
+  const action = req.path.endsWith('/test') ? 'test' : boardCommandSchema.safeParse(req.body).data?.action
+  if (!action) {
+    res.status(400).json({ ok: false, message: 'Choose Calibrate board or Reset detection.' })
+    return
+  }
+
   try {
-    await testLocalBoard(new URL(user.autodartsBoardUrl))
-    res.json({ ok: true, message: 'Board Manager is reachable and dart detection is running.' })
+    const boardUrl = new URL(user.autodartsBoardUrl)
+    if (action === 'test') {
+      await testLocalBoard(boardUrl)
+      res.json({ ok: true, message: 'Board Manager is reachable and dart detection is running.' })
+      return
+    }
+
+    await commandLocalBoard(boardUrl, action)
+    const message = action === 'calibrate'
+      ? 'Calibration requested. Wait until the board is ready before throwing.'
+      : 'Detection reset. Score any remaining draft manually if needed.'
+    res.json({ ok: true, message })
   } catch (error) {
     const reason = error instanceof Error ? error.message : ''
-    const message = reason === 'BRIDGE_BOARD_DETECTION_STOPPED'
-      ? 'Board Manager is reachable. Start detection in Autodarts and try again.'
-      : reason === 'BRIDGE_BOARD_UNREACHABLE'
-        ? 'Dartcounter could not reach Board Manager. Check the address and that the board is on a network the server can reach.'
-        : 'No Autodarts board state was returned. Check that the address opens Board Manager.'
-    res.status(502).json({ ok: false, message })
+    const messages: Record<string, string> = {
+      BOARD_COMMAND_BUSY: 'The board is already processing a command. Wait until it is ready.',
+      BOARD_COMMAND_UNCONFIRMED: 'Board Manager did not confirm the command. Check the board before trying again.',
+      BOARD_COMMAND_UNSUPPORTED: 'This version of Board Manager does not support that command.',
+      BOARD_COMMAND_REJECTED: 'Board Manager rejected the command. Check the board and try again.',
+      BRIDGE_BOARD_DETECTION_STOPPED: 'Board Manager is reachable. Start detection in Autodarts and try again.',
+      BRIDGE_BOARD_UNREACHABLE: 'Dartcounter could not reach Board Manager. Check the address and that the board is on a network the server can reach.',
+    }
+    res.status(reason === 'BOARD_COMMAND_BUSY' ? 409 : 502).json({
+      ok: false, message: messages[reason] ?? 'No Autodarts board state was returned. Check that the address opens Board Manager.',
+    })
   }
 })
 
@@ -1570,9 +1593,9 @@ const dailyBoardScopePrefix = 'daily-checkout:'
 
 type DailyBoardCapture = { captureId: string; userId: string }
 type DailyBoardUpdate =
-  | { type: 'STATE'; status: AutodartsRoomState['status']; lastError: string | null }
+  | ({ type: 'STATE' } & Pick<AutodartsRoomState, 'status' | 'lastError' | 'supportsBoardControls'>)
   | { type: 'DART'; dart: Dart }
-  | { type: 'TAKEOUT' }
+  | { type: 'TAKEOUT' | 'RESET' }
 
 const socialIdentifySchema = z.any()
 const challengeFriendSchema = z.any()
@@ -1587,7 +1610,7 @@ type PendingAutodartsTurn = {
   darts: Dart[]
   ready: boolean
   boardCleared: boolean
-  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | null
+  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | 'RESET' | null
 }
 
 type ChallengeInvite = {
@@ -2131,6 +2154,7 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
   const pending = autodartsPendingTurnByRoomCode.get(event.roomCode)
   const shouldResetPending =
     !pending ||
+    pending.reason === 'RESET' ||
     pending.playerId !== currentPlayerId ||
     pending.legIndex !== room.match.currentLegIndex ||
     pending.turnsInLeg !== snap.leg.turns.length
@@ -2203,11 +2227,11 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
 }
 
 autodarts.on('state', ({ roomCode }: { roomCode: string }) => {
-  const state = autodarts.getRoomState(roomCode)
-  if (emitDailyBoardUpdate(roomCode, { type: 'STATE', status: state.status, lastError: state.lastError })) return
+  const { status, lastError, supportsBoardControls } = autodarts.getRoomState(roomCode)
+  if (emitDailyBoardUpdate(roomCode, { type: 'STATE', status, lastError, supportsBoardControls })) return
   try {
     getRoom(roomCode)
-    if (state.status !== 'CONNECTED') {
+    if (status !== 'CONNECTED') {
       autodartsPendingTurnByRoomCode.delete(roomCode)
     }
     emitSnapshot(roomCode)
@@ -2220,13 +2244,23 @@ autodarts.on('state', ({ roomCode }: { roomCode: string }) => {
 autodarts.on('takeout', ({ roomCode }: { roomCode: string }) => {
   if (emitDailyBoardUpdate(roomCode, { type: 'TAKEOUT' })) return
   const pending = autodartsPendingTurnByRoomCode.get(roomCode)
-  if (!pending || pending.boardCleared) return
+  if (!pending || pending.boardCleared || pending.reason === 'RESET') return
 
   pending.boardCleared = true
   if (!pending.ready) {
     pending.ready = true
     pending.reason = 'TAKEOUT'
   }
+  emitSnapshot(roomCode)
+})
+
+autodarts.on('reset', ({ roomCode }: { roomCode: string }) => {
+  if (emitDailyBoardUpdate(roomCode, { type: 'RESET' })) return
+  const pending = autodartsPendingTurnByRoomCode.get(roomCode)
+  if (!pending || pending.boardCleared) return
+
+  pending.ready = true
+  pending.reason = 'RESET'
   emitSnapshot(roomCode)
 })
 

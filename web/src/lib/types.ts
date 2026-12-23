@@ -52,6 +52,7 @@ export type AutodartsRoomState = {
   lastConnectedAt: number | null
   lastEventAt: number | null
   lastError: string | null
+  supportsBoardControls: boolean
 }
 
 export type AutodartsPendingTurn = {
@@ -60,7 +61,7 @@ export type AutodartsPendingTurn = {
   darts: Dart[]
   ready: boolean
   boardCleared?: boolean
-  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | null
+  reason: 'THREE_DARTS' | 'BUST' | 'CHECKOUT' | 'TAKEOUT' | 'RESET' | null
 }
 
 export type LegPlayerSnapshot = {

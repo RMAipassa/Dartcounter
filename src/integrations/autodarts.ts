@@ -15,6 +15,7 @@ export type AutodartsRoomState = {
   lastConnectedAt: number | null
   lastEventAt: number | null
   lastError: string | null
+  supportsBoardControls: boolean
 }
 
 export type AutodartsDartEvent = {
@@ -31,7 +32,7 @@ type StateEvent = {
 }
 
 type AdapterStatus = 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR'
-type AdapterInput = Dart | 'TAKEOUT'
+type AdapterInput = Dart | 'TAKEOUT' | 'RESET'
 
 type AdapterStatusPayload = {
   status: AdapterStatus
@@ -282,7 +283,7 @@ class RealAutodartsAdapter implements AutodartsAdapter {
   private async connectLocalBoard(boardUrl: string): Promise<void> {
     try {
       const stop = await watchLocalBoard(new URL(boardUrl), (input) => {
-        this.emitInput('type' in input ? 'TAKEOUT' : input)
+        this.emitInput('type' in input ? input.type : input)
       }, (message) => {
         this.stopLocalBoard?.()
         this.stopLocalBoard = null
@@ -368,10 +369,10 @@ class RealAutodartsAdapter implements AutodartsAdapter {
           this.lastEventId = id
           continue
         }
-        if (evt.type === 'TAKEOUT') {
+        if (evt.type === 'TAKEOUT' || evt.type === 'RESET') {
           this.lastEventId = id
           this.markEventSeen(id)
-          this.emitInput('TAKEOUT')
+          this.emitInput(evt.type)
           continue
         }
         const segment = Number(evt?.segment)
@@ -595,6 +596,10 @@ export class AutodartsService extends EventEmitter {
         this.emit('takeout', { roomCode: current.roomCode })
         return
       }
+      if (input === 'RESET') {
+        this.emit('reset', { roomCode: current.roomCode })
+        return
+      }
 
       current.lastEventAt = Date.now()
       const event: AutodartsDartEvent = {
@@ -654,6 +659,7 @@ export class AutodartsService extends EventEmitter {
         lastConnectedAt: null,
         lastEventAt: null,
         lastError: null,
+        supportsBoardControls: false,
       }
     }
 
@@ -666,6 +672,7 @@ export class AutodartsService extends EventEmitter {
       lastConnectedAt: binding.lastConnectedAt,
       lastEventAt: binding.lastEventAt,
       lastError: binding.lastError,
+      supportsBoardControls: this.enabled && Boolean(binding.localBoardUrl),
     }
   }
 
