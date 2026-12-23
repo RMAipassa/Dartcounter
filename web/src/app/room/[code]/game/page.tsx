@@ -31,6 +31,7 @@ export default function GamePage() {
   const [totalText, setTotalText] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [entryRevision, setEntryRevision] = useState(0)
+  const [dartCursor, setDartCursor] = useState(0)
   const submittingRef = useRef(false)
   const [entryMode, setEntryMode] = useState<'TOTAL' | 'PER_DART'>('TOTAL')
   const [darts, setDarts] = useState(() => toEditorDarts([]))
@@ -39,6 +40,10 @@ export default function GamePage() {
     dartsRef.current = draft
     setDarts(draft)
   }, [])
+
+  useEffect(() => {
+    setDartCursor(0)
+  }, [entryRevision])
 
   const [autodartsLastDart, setAutodartsLastDart] = useState<Dart | null>(null)
   const pendingCaptureRef = useRef<AutodartsPendingTurn | null>(null)
@@ -742,7 +747,8 @@ export default function GamePage() {
           <div ref={scoreTrackRef} className="gamePlayers" data-solo={players.length < 2} data-many={players.length > 2}>
             {players.map((p) => <PlayerPanel key={p.id} player={p} isCurrent={!finished && p.id === currentPlayer?.id}
               leg={leg} match={match} stats={statsByPlayerId[p.id]} outRule={outRule}
-              preview={p.id === currentPlayer?.id ? preview : null} />)}
+              preview={p.id === currentPlayer?.id ? preview : null} dartCursor={dartCursor} setDartCursor={setDartCursor}
+              canSelectDarts={(entryMode === 'PER_DART' || perDartOnly) && canEditNow} />)}
             {!players.length ? <p className="playerCard help">Waiting for the scoreboard…</p> : null}
           </div>
           {!finished && !canSubmitNow && !autodartsControllingTurn ? <div className="turnBanner">
@@ -752,7 +758,7 @@ export default function GamePage() {
         </section>
         {!finished && (canSubmitNow || autodartsControllingTurn) ? <MatchTurnEntry key={`${match?.currentLegIndex}:${currentPlayer?.id}`}
           entryMode={entryMode} setEntryMode={setEntryMode} perDartOnly={perDartOnly}
-          totalText={totalText} setTotalText={setTotalText} darts={darts} onDartChange={(index, dart) => {
+          totalText={totalText} setTotalText={setTotalText} darts={darts} dartCursor={dartCursor} setDartCursor={setDartCursor} onDartChange={(index, dart) => {
             const draft = dartsRef.current.slice()
             draft[index] = dart
             updateDarts(draft)
@@ -845,6 +851,8 @@ function MatchTurnEntry({
   totalText,
   setTotalText,
   darts,
+  dartCursor,
+  setDartCursor,
   onDartChange,
   name,
   remaining,
@@ -863,6 +871,8 @@ function MatchTurnEntry({
   totalText: string
   setTotalText: (t: string) => void
   darts: DartSlot[]
+  dartCursor: number
+  setDartCursor: (index: number) => void
   onDartChange: (index: number, dart: DartSlot) => void
   name: string
   remaining: number | null
@@ -944,7 +954,7 @@ function MatchTurnEntry({
               aria-label={`Enter ${score} points`} onClick={() => { setEnterRemaining(false); setTotalText(String(score)) }}>{score}</button>)}
           </div>
         </>
-      ) : <DartKeypad darts={darts} onDartChange={onDartChange} revision={revision} />}
+      ) : <DartKeypad darts={darts} dartCursor={dartCursor} setDartCursor={setDartCursor} onDartChange={onDartChange} revision={revision} />}
       <div className="matchEntryActions">
         {menu?.undo ? <button type="button" className="btn" onClick={() => void menu.undo?.()} disabled={!canUndo} aria-label="Undo last visit"><Icon name="undo" /> Undo</button> : null}
         {canEnterRemaining ? <button type="button" className="btn" aria-pressed={usingRemaining} onClick={() => {
@@ -1587,6 +1597,9 @@ function PlayerPanel({
   stats,
   outRule,
   preview,
+  dartCursor,
+  setDartCursor,
+  canSelectDarts,
 }: {
   player: Player
   isCurrent: boolean
@@ -1595,6 +1608,9 @@ function PlayerPanel({
   stats: PlayerStats | undefined
   outRule: OutRule | null
   preview: (ReturnType<typeof applyMatchTurn> & { darts: Dart[] }) | null
+  dartCursor: number
+  setDartCursor: (index: number) => void
+  canSelectDarts: boolean
 }) {
   const ps = leg?.players?.find((x) => x.playerId === player.id)
   const remainingBefore = ps?.remaining
@@ -1639,6 +1655,16 @@ function PlayerPanel({
       </div>
       <div className="playerBigNum">{remaining ?? '–'}</div>
       <div className="scoreCardDetails">
+        {isCurrent && match?.status === 'LIVE' ? <div className="scoreDarts" role="group" aria-label="Darts thrown this visit">
+          {Array.from({ length: 3 }, (_, index) => {
+            const dart = draftDarts?.[index]
+            return <button key={index} type="button" className="btn scoreDart" data-filled={dart !== undefined}
+              aria-label={`Dart ${index + 1}: ${dart ? dartLabel(dart) : 'not thrown'}`}
+              aria-pressed={dartCursor === index} disabled={!canSelectDarts} onClick={() => setDartCursor(index)}>
+              <span>Dart {index + 1}</span><strong>{dart ? dartLabel(dart) : '–'}</strong>
+            </button>
+          })}
+        </div> : null}
         <div className="scoreRecents" aria-label="Last three visits">
           {Array.from({ length: 3 - recent.length }, (_, index) => <span key={`empty-${index}`} aria-hidden="true" className="scoreChip">–</span>)}
           {recent.map((turn) => <span key={turn.id} className="scoreChip" data-bust={turn.isBust} aria-label={turn.isBust ? 'Bust' : undefined}>{turn.isBust ? 'Bust' : turn.scoreTotal}</span>)}
@@ -1653,7 +1679,8 @@ function PlayerPanel({
             ? <span>Session avg <b>{practiceStats?.totals.threeDartAvg?.toFixed(1) ?? '–'}</b></span>
             : <span>Session hit rate <b>{practiceStats?.totals.hitRate == null ? '–' : `${practiceStats.totals.hitRate}%`}</b></span>}
         </div> : null}
-        {outRule ? <div className="scoreCheckout" aria-live={isCurrent ? 'polite' : undefined}>{checkout ? <span>{checkout}</span> : null}</div> : null}
+        {outRule ? <div className="scoreCheckout" data-recommendation={Boolean(checkout && !preview?.isBust && !preview?.didCheckout)}
+          aria-live={isCurrent ? 'polite' : undefined}>{checkout ? <span>{checkout}</span> : null}</div> : null}
         {practice && practiceStats ? <PracticeSessionStats mode={settings.practiceMode} stats={practiceStats} /> : null}
       </div>
     </article>

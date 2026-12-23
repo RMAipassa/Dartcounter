@@ -4,18 +4,22 @@ import { useEffect, useState } from 'react'
 import type { Dart } from '@/lib/types'
 import { dartLabel, type DartSlot } from '@/lib/dart-entry'
 
-export default function DartKeypad({ darts, onDartChange, revision }: {
+export default function DartKeypad({ darts, dartCursor: controlledCursor, setDartCursor: setControlledCursor, onDartChange, revision }: {
   darts: DartSlot[]
+  dartCursor?: number
+  setDartCursor?: (index: number) => void
   onDartChange: (index: number, dart: DartSlot) => void
   revision: number
 }) {
   const [multiplier, setMultiplier] = useState<1 | 2 | 3>(1)
-  const [cursor, setCursor] = useState(0)
+  const [localCursor, setLocalCursor] = useState(0)
+  const cursor = controlledCursor ?? localCursor
+  const setCursor = setControlledCursor ?? setLocalCursor
 
   useEffect(() => {
-    setCursor(0)
+    if (!setControlledCursor) setLocalCursor(0)
     setMultiplier(1)
-  }, [revision])
+  }, [revision, setControlledCursor])
 
   function record(dart: Dart) {
     if (cursor >= darts.length) return
@@ -28,9 +32,9 @@ export default function DartKeypad({ darts, onDartChange, revision }: {
 
   return (
     <div className="dartKeypad">
-      <div className="dartSlots" role="group" aria-label="Select a dart to edit">
-        {darts.map((dart, index) => <button key={index} type="button" className="btn" data-filled={dart !== null} aria-pressed={cursor === index} onClick={() => setCursor(index)}>Dart {index + 1}: {dart ? dartLabel(dart) : '–'}</button>)}
-      </div>
+      {!setControlledCursor ? <div className="dartSlots" role="group" aria-label="Select a dart to edit">
+        {darts.map((dart, index) => <button key={index} type="button" className="btn" aria-pressed={cursor === index} onClick={() => setCursor(index)}>Dart {index + 1}: {dart ? dartLabel(dart) : '–'}</button>)}
+      </div> : null}
       <div className="multTabs" role="group" aria-label="Dart multiplier">
         {([[1, 'Single'], [2, 'Double'], [3, 'Treble']] as const).map(([value, label]) => (
           <button key={value} type="button" className="multTab" aria-pressed={multiplier === value} onClick={() => setMultiplier(value)}>{label}</button>

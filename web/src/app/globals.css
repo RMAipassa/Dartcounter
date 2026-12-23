@@ -266,7 +266,7 @@ input[type='checkbox'] { accent-color: var(--cta); }
 @media (hover: hover) {
   .gameShell :is(.entryBar .btn, .dartKeypad .btn, .multTab)[aria-pressed='true']:not(:disabled):hover { background: var(--scoring-selected-hover); border-color: var(--scoring-selected-hover); }
 }
-.padGrid, .segGrid, .multTabs, .dartSlots, .dartActions { display: grid; gap: 6px; }
+.padGrid, .segGrid, .multTabs, .dartActions, .dartSlots { display: grid; gap: 6px; }
 .padGrid, .multTabs, .dartSlots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .segGrid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .dartActions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -305,6 +305,12 @@ input[type='checkbox'] { accent-color: var(--cta); }
 .scoreAvatar[data-tone='3'] { --avatar-bg: #293d38; --avatar-ink: #d0ebe2; }
 .matchGamePage .playerBigNum { justify-self: center; text-align: center; }
 .scoreCardDetails { display: grid; justify-items: center; gap: 7px; }
+.scoreDarts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; width: 100%; }
+.scoreDart { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 48px; padding: 4px; line-height: 1.05; }
+.scoreDart:disabled { opacity: 1; cursor: default; }
+.scoreDart[data-filled='true'] { background: var(--accent-surface); border-color: var(--accent-border); color: var(--text); }
+.scoreDart > span { color: var(--muted); font-size: 10px; font-weight: 750; text-transform: uppercase; letter-spacing: .04em; }
+.scoreDart > strong { color: var(--text); font-size: clamp(18px, 2vw, 24px); font-variant-numeric: tabular-nums; }
 .scoreRecents { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
 .scoreChip { min-width: 25px; padding: 3px 6px; border-radius: 6px; background: var(--control); color: var(--muted); text-align: center; line-height: 1.25; }
 .scoreChip b, .scoreAverages b { color: var(--text); }
@@ -314,9 +320,13 @@ input[type='checkbox'] { accent-color: var(--cta); }
 .scoreCheckout { min-height: 24px; }
 .scoreCheckout span { display: inline-block; padding: 3px 7px; border-radius: 6px; background: var(--accent-surface); color: var(--accent); font-size: clamp(11px, 1.3vw, 16px); font-weight: 800; line-height: 1.25; }
 @media (min-width: 881px) and (min-height: 700px) {
-  .matchTurnEntry .dartSlots .btn { min-height: clamp(48px, 6dvh, 68px); padding: 7px 5px; font-size: clamp(16px, 1.45vw, 21px); font-weight: 750; }
-  .matchTurnEntry .dartSlots .btn[data-filled='true'] { background: var(--accent-surface); border-color: var(--accent-border); color: var(--text); }
-  .matchGamePage .scoreCheckout span { max-width: 100%; padding: 5px 10px; font-size: clamp(16px, 1.6vw, 23px); overflow-wrap: anywhere; text-align: center; }
+  .scoreDart { min-height: clamp(72px, 9dvh, 102px); }
+  .scoreDart > span { font-size: clamp(13px, 1vw, 17px); }
+  .scoreDart > strong { font-size: clamp(36px, 3vw, 54px); }
+  .scoreRecents .scoreChip { padding: 7px 12px; font-size: clamp(27px, 4vw, 54px); }
+  .scoreCheckout[data-recommendation='true'] span { max-width: 100%; padding: 7px 10px; font-size: clamp(32px, 3.8vw, 52px); overflow-wrap: anywhere; text-align: center; }
+  .gamePlayers[data-solo='true'] .scoreRecents .scoreChip { font-size: clamp(54px, 4vw, 64px); }
+  .gamePlayers[data-solo='true'] .scoreCheckout[data-recommendation='true'] span { font-size: clamp(69px, 5vw, 80px); }
 }
 .matchTurnEntry { gap: clamp(5px, .8vw, 10px); }
 .matchTurnEntry .entryBar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(48px, .64fr) auto; gap: 6px; }
