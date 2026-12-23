@@ -48,6 +48,7 @@ export default function AutodartsBoardControls({ serverUrl, disabled = false, sh
         </button>
       </div>
       {showHelp ? <p className="help">Remove all darts first. Use Reset detection if Autodarts misses their removal.</p> : null}
+      {action === 'calibrate' ? <p className="help" role="status">Waiting for Board Manager to finish calibrating…</p> : null}
       {feedback ? <p className={feedback.error ? 'formError' : 'help'} role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p> : null}
     </div>
   )

@@ -898,11 +898,18 @@ app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command']
       return
     }
 
-    await commandLocalBoard(boardUrl, action)
-    const message = action === 'calibrate'
-      ? 'Calibration requested. Wait until the board is ready before throwing.'
-      : 'Detection reset. Score any remaining draft manually if needed.'
-    res.json({ ok: true, message })
+    const outcome = await commandLocalBoard(boardUrl, action)
+    if (outcome === 'UNCONFIRMED') {
+      res.status(502).json({ ok: false, message: 'Dartcounter could not confirm calibration finished. Check Board Manager before throwing.' })
+      return
+    }
+    const messages = {
+      READY: 'Calibration finished. Ready to throw.',
+      READY_UNCONFIRMED: 'Board is ready to throw. Board Manager did not confirm a new calibration.',
+      DETECTION_STOPPED: 'Calibration finished. Start detection in Autodarts before throwing.',
+      FINISHED: 'Calibration finished. Check that the board is ready before throwing.',
+    }
+    res.json({ ok: true, message: outcome ? messages[outcome] : 'Detection reset. Score any remaining draft manually if needed.' })
   } catch (error) {
     const reason = error instanceof Error ? error.message : ''
     const messages: Record<string, string> = {

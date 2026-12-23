@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type { Dart } from '../game/types'
 
@@ -8,6 +9,7 @@ const boardCommandPaths = {
   reset: '/api/reset',
 }
 type BoardState = Awaited<ReturnType<typeof readBoardState>>
+type CalibrationOutcome = 'READY' | 'READY_UNCONFIRMED' | 'DETECTION_STOPPED' | 'FINISHED' | 'UNCONFIRMED'
 const activeBoardCommands = new Set<string>()
 const boardWatchers = new Map<string, Set<(state: BoardState | null) => void>>()
 
@@ -44,13 +46,13 @@ async function readBoardState(stateUrl: URL, signal?: AbortSignal) {
   const state = result.data
   const event = boardMarker(state.event)
   const status = boardMarker(state.status)
-  const maintenance = status === 'calibrating' || event === 'calibrationstarted' ||
-    event === 'calibrationfinished' || event === 'manualreset'
+  const calibrating = status === 'calibrating' || event === 'calibrationstarted'
+  const maintenance = calibrating || event === 'calibrationfinished' || event === 'manualreset'
   if (state.running && !state.throws && state.numThrows !== 0 && !maintenance &&
       event !== 'takeoutfinished' && status !== 'takeoutinprogress') {
     throw new Error('BRIDGE_BOARD_INVALID_STATE')
   }
-  return { event, status, running: state.running, maintenance, throws: state.numThrows === 0 ? [] : state.throws ?? [] }
+  return { event, status, running: state.running, calibrating, maintenance, throws: state.numThrows === 0 ? [] : state.throws ?? [] }
 }
 
 export async function testLocalBoard(boardUrl: URL): Promise<void> {
@@ -62,7 +64,36 @@ function boardIsEmpty(state: BoardState): boolean {
   return state.throws.length === 0 && state.status !== 'takeoutinprogress' && state.status !== 'takeout'
 }
 
-export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boardCommandPaths): Promise<void> {
+function readyToThrow(state: BoardState): boolean {
+  return state.running && !state.calibrating && (state.status === 'throw' || state.status === 'readytothrow')
+}
+
+async function waitForCalibration(stateUrl: URL, before: BoardState): Promise<{
+  state: BoardState | null
+  outcome: CalibrationOutcome
+}> {
+  const timeout = AbortSignal.timeout(20_000)
+  let state: BoardState | null = null
+  let sawCalibration = false
+
+  while (!timeout.aborted) {
+    state = await readBoardState(stateUrl, timeout).catch(() => null)
+    if (state?.calibrating) sawCalibration = true
+    // Board Manager can retain the finished event from the previous calibration.
+    if (state && !state.calibrating && state.event === 'calibrationfinished' &&
+        (before.event !== 'calibrationfinished' || sawCalibration)) {
+      if (!state.running) return { state, outcome: 'DETECTION_STOPPED' }
+      return { state, outcome: readyToThrow(state) ? 'READY' : 'FINISHED' }
+    }
+    if (sawCalibration && state && readyToThrow(state)) return { state, outcome: 'READY' }
+
+    await delay(500, undefined, { signal: timeout }).catch(() => undefined)
+  }
+
+  return { state, outcome: state && readyToThrow(state) ? 'READY_UNCONFIRMED' : 'UNCONFIRMED' }
+}
+
+export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boardCommandPaths): Promise<CalibrationOutcome | null> {
   const origin = boardUrl.origin
   if (activeBoardCommands.has(origin)) throw new Error('BOARD_COMMAND_BUSY')
   activeBoardCommands.add(origin)
@@ -85,8 +116,15 @@ export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boar
       boardMayHaveChanged = response.status >= 500
       throw new Error(response.status === 404 || response.status === 405 ? 'BOARD_COMMAND_UNSUPPORTED' : 'BOARD_COMMAND_REJECTED')
     }
+    if (action === 'calibrate') {
+      const calibration = await waitForCalibration(stateUrl, state)
+      stateAfterCommand = calibration.state
+      return calibration.outcome
+    }
+
     // Let polling resume from the cleared state before telling the player to throw again.
     stateAfterCommand = await readBoardState(stateUrl).catch(() => null)
+    return null
   } finally {
     activeBoardCommands.delete(origin)
     // A command can clear the board even if its response was lost. Never interpret that as a scored takeout.

@@ -380,20 +380,32 @@ async function exerciseBoard(t, source) {
     const started = once(board, 'calibrating', { signal: AbortSignal.timeout(3000) })
     const calibration = post(boardCommand, { action: 'calibrate' }, login.token)
     const [response] = await started
+    const statusCheck = once(board, 'request', { signal: AbortSignal.timeout(3000) })
+    response.writeHead(204).end()
     try {
+      const [request] = await statusCheck
+      assert.equal(request.url, '/api/state')
       const concurrent = await post(boardCommand, { action: 'reset' }, login.token)
       assert.match(concurrent.message, /already processing/)
     } finally {
       state = { running: true, status: 'throw', event: 'calibrationFinished' }
-      response.writeHead(204).end()
     }
-    assert.equal((await calibration).ok, true)
+    assert.deepEqual(await calibration, { ok: true, message: 'Calibration finished. Ready to throw.' })
     assert.equal((await calibrationUpdate).type, 'RESET')
     assert.deepEqual(boardCommands, ['/api/reset', '/api/config/calibration/auto'])
 
     const afterCalibration = boardUpdate('day-next-visit', (update) => update.type === 'DART')
     state = { running: true, status: 'throw', event: 'throwDetected', throws: [{ segmentNumber: 8, multiplier: 2 }] }
     assert.deepEqual((await afterCalibration).dart, { segment: 8, multiplier: 2 })
+
+    const stoppedCalibrationStarted = once(board, 'calibrating', { signal: AbortSignal.timeout(3000) })
+    const stoppedCalibration = post(boardCommand, { action: 'calibrate' }, login.token)
+    const [stoppedCalibrationResponse] = await stoppedCalibrationStarted
+    state = { running: false, status: 'stopped', event: 'Calibration finished' }
+    stoppedCalibrationResponse.writeHead(204).end()
+    assert.deepEqual(await stoppedCalibration, {
+      ok: true, message: 'Calibration finished. Start detection in Autodarts before throwing.',
+    })
     socket.emit('dailyCheckout:autodartsStop', { captureId: 'day-next-visit' })
   }
 }
