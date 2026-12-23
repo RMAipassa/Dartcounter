@@ -77,7 +77,7 @@ import { commandLocalBoard, testLocalBoard } from './integrations/autodarts-loca
 import { computeMatchSnapshot, totalTurnsInMatch, validateX01Settings } from './game/x01'
 import { applyMatchTurn } from './game/turn'
 import { computePlayerStats } from './game/stats'
-import { computePracticeResults, summarizePracticeResults } from './game/practice-stats'
+import { computePracticeResults, summarizePracticeSession } from './game/practice-stats'
 import {
   addClient,
   addPlayer,
@@ -1925,7 +1925,7 @@ function emitSnapshot(code: string) {
     match: {
       ...matchSnapshot,
       statsByPlayerId: computePlayerStats(room.match),
-      ...(practice ? { practiceStats: summarizePracticeResults(practice.legs, practice.mode) } : {}),
+      ...(practice ? { practiceStats: summarizePracticeSession(practice.legs, practice.mode) } : {}),
     },
   })
 }

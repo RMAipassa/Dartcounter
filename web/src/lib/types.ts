@@ -1,5 +1,5 @@
-import type { PracticePerformance } from '../../../src/game/practice-stats'
-export type { PracticePerformance } from '../../../src/game/practice-stats'
+import type { PracticeSessionStats } from '../../../src/game/practice-stats'
+export type { PracticePerformance, PracticeSessionStats } from '../../../src/game/practice-stats'
 
 export type InputMode = 'TOTAL' | 'PER_DART'
 
@@ -118,7 +118,7 @@ export type MatchSnapshot = {
   }
   leg: LegSnapshot
   statsByPlayerId: Record<string, PlayerStats>
-  practiceStats?: PracticePerformance
+  practiceStats?: PracticeSessionStats
 }
 
 export type PlayerStats = {

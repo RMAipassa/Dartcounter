@@ -202,6 +202,11 @@ test('restores matches and controllers after refresh and a forced server restart
     assert.equal(firstPracticeLeg.leg.players[0].remaining, 121)
     assert.equal(firstPracticeLeg.practiceStats.totals.threeDartAvg, 121)
     assert.equal(firstPracticeLeg.practiceStats.totals.highestFinish, 121)
+    const finishedLegStats = {
+      legNumber: 1, remaining: 0, completed: true, visits: 1, dartsThrown: 3,
+      highestVisit: 121, finish: 121, threeDartAvg: 121,
+    }
+    assert.deepEqual(firstPracticeLeg.practiceStats.legs, [finishedLegStats])
 
     const undone = (await eventWithSnapshot(training, 'game:undoLastTurn', { hostSecret: practiceRoom.hostSecret })).snapshot.match
     assert.equal(undone.status, 'LIVE')
@@ -220,6 +225,16 @@ test('restores matches and controllers after refresh and a forced server restart
     assert.equal(secondPracticeLeg.practiceStats.totals.dartsThrown, 6)
     const activePracticeLeg = (await eventWithSnapshot(training, 'game:submitTurn', { total: 60 })).snapshot.match
     assert.equal(activePracticeLeg.practiceStats.totals.threeDartAvg, 100.67)
+    assert.deepEqual(activePracticeLeg.practiceStats.legs, [
+      finishedLegStats,
+      { ...finishedLegStats, legNumber: 2 },
+      {
+        legNumber: 3, remaining: 61, completed: false, visits: 1, dartsThrown: 3,
+        highestVisit: 60, finish: null, threeDartAvg: 60,
+      },
+    ])
+    const removedVisit = await eventWithSnapshot(training, 'game:undoLastTurn', { hostSecret: practiceRoom.hostSecret })
+    assert.deepEqual(removedVisit.snapshot.match.practiceStats, secondPracticeLeg.practiceStats)
 
     // Kill immediately after the successful acknowledgements, like the Windows updater.
     await stopServer(server)

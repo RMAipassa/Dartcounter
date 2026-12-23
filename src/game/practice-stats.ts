@@ -31,6 +31,12 @@ export type PracticePerformance = {
   targets: PracticeTargetStats[]
 }
 
+type PracticeLegStats = Pick<PracticeLegResult,
+  'legNumber' | 'remaining' | 'completed' | 'visits' | 'dartsThrown' | 'highestVisit' | 'finish'
+> & { threeDartAvg: number | null }
+
+export type PracticeSessionStats = PracticePerformance & { legs: PracticeLegStats[] }
+
 export function isTargetPractice(mode: PracticeMode): boolean {
   return mode === 'DOUBLES' || mode === 'TRIPLES'
 }
@@ -136,6 +142,23 @@ export function summarizePracticeResults(legs: PracticeLegResult[], mode: Practi
       hitRate: targetPractice ? scaledRate(targetHits, dartsThrown, 100) : null,
     },
     targets: [...targets.values()].sort((a, b) => a.segment - b.segment),
+  }
+}
+
+export function summarizePracticeSession(legs: PracticeLegResult[], mode: PracticeMode): PracticeSessionStats {
+  const performance = summarizePracticeResults(legs, mode)
+  return {
+    ...performance,
+    legs: mode === 'X01' ? legs.map((leg) => ({
+      legNumber: leg.legNumber,
+      remaining: leg.remaining,
+      completed: leg.completed,
+      visits: leg.visits,
+      dartsThrown: leg.dartsThrown,
+      highestVisit: leg.highestVisit,
+      finish: leg.finish,
+      threeDartAvg: scaledRate(leg.pointsScored, leg.dartsThrown, 3),
+    })) : [],
   }
 }
 

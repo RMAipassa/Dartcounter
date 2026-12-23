@@ -294,4 +294,4 @@ Match results are now persisted for authenticated users.
 
 Practice history is stored under `data/practice-stats/` and survives server restarts. It is included in `GET /api/stats/me` without affecting match stats, global records, or friends leaderboards.
 
-On the Practice scoring screen, **Session stats** shows the current session’s confirmed visits, including all X01 legs in that session. You can open it during play or after completing a run, even as a guest.
+On the Practice scoring screen, **Session stats** shows the current session’s confirmed visits. For X01 Practice, expand a leg under **Stats by leg** to see its average, dart count, highest visit and checkout or remaining score. You can open it during play or after completing a run, even as a guest.
