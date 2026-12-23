@@ -4,7 +4,11 @@ import { useRef, useState } from 'react'
 
 type BoardAction = 'calibrate' | 'reset'
 
-export default function AutodartsBoardControls({ serverUrl, disabled = false }: { serverUrl: string; disabled?: boolean }) {
+export default function AutodartsBoardControls({ serverUrl, disabled = false, showHelp = true }: {
+  serverUrl: string
+  disabled?: boolean
+  showHelp?: boolean
+}) {
   const [action, setAction] = useState<BoardAction | null>(null)
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null)
   const sending = useRef(false)
@@ -34,8 +38,8 @@ export default function AutodartsBoardControls({ serverUrl, disabled = false }: 
   }
 
   return (
-    <div className="col">
-      <div className="row" style={{ flexWrap: 'wrap' }}>
+    <div className="col" role="group" aria-label="Autodarts board controls">
+      <div className="row">
         <button type="button" className="btn" disabled={disabled || action !== null} onClick={() => void send('calibrate')}>
           {action === 'calibrate' ? 'Calibrating…' : 'Calibrate board'}
         </button>
@@ -43,7 +47,7 @@ export default function AutodartsBoardControls({ serverUrl, disabled = false }: 
           {action === 'reset' ? 'Resetting…' : 'Reset detection'}
         </button>
       </div>
-      <p className="help">Remove all darts first. Use Reset detection if Autodarts misses their removal.</p>
+      {showHelp ? <p className="help">Remove all darts first. Use Reset detection if Autodarts misses their removal.</p> : null}
       {feedback ? <p className={feedback.error ? 'formError' : 'help'} role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p> : null}
     </div>
   )

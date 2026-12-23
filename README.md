@@ -108,7 +108,7 @@ Run `npm run test:recovery` after installing the server and web dependencies to 
 
 The board address is saved with your Dartcounter account. This setup runs in Dartcounter and needs no environment settings, separate bridge, pairing key or Autodarts credentials.
 
-**Calibrate board** and **Reset detection** are available under **Account → Boards** and **Game menu → Autodarts board** for a saved Board Manager address. Remove the darts first. Use **Reset detection** if the board stays stuck on takeout. If a visit was already captured, review and submit it manually if needed.
+**Calibrate board** and **Reset detection** appear above the dart keypad on the scoring page and under **Account → Boards** for a saved Board Manager address. Remove the darts first. Use **Reset detection** if the board stays stuck on takeout. If a visit was already captured, review and submit it manually if needed.
 
 ### Autodarts configuration and bridge contract
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { getServerUrl } from '@/lib/config'
@@ -758,6 +758,7 @@ export default function GamePage() {
           revision={entryRevision}
           name={currentPlayer?.name ?? 'Enter visit'} remaining={isX01 && currentLegPlayer?.isIn ? currentLegPlayer.remaining : null}
           boardStatus={boardStatus}
+          boardControls={showBoardControls ? <AutodartsBoardControls serverUrl={serverUrl} disabled={submitting} showHelp={false} /> : null}
           canUndo={Boolean(leg?.turns.length || match?.currentLegIndex)}
           canEdit={canEditNow} canSubmit={canSubmitNow} submitting={submitting}
           onSubmit={(points) => void submitTurn(points === undefined ? undefined : { mode: 'TOTAL', total: points })} /> : null}
@@ -765,9 +766,6 @@ export default function GamePage() {
 
       <ScoringMenu>
       {scoringTools}
-      {showBoardControls ? <ScoringMenuSection title="Autodarts board">
-        <AutodartsBoardControls serverUrl={serverUrl} disabled={submitting} />
-      </ScoringMenuSection> : null}
       <ScoringMenuSection title="Visit history" hint={`${leg?.turns?.length ?? 0} this leg`}>
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
@@ -849,6 +847,7 @@ function MatchTurnEntry({
   name,
   remaining,
   boardStatus,
+  boardControls,
   canUndo,
   canEdit,
   canSubmit,
@@ -866,6 +865,7 @@ function MatchTurnEntry({
   name: string
   remaining: number | null
   boardStatus: string | null
+  boardControls: ReactNode
   canUndo: boolean
   canEdit: boolean
   canSubmit: boolean
@@ -920,6 +920,7 @@ function MatchTurnEntry({
         </div>
       </div>
       {boardStatus ? <div className="entryNote" role="status">{boardStatus}</div> : null}
+      {boardControls}
       {usingRemaining || invalid ? <div id="visit-note" className={`entryNote${invalid ? ' invalidScore' : ''}`} role="status">
         {invalid ? (usingRemaining ? `Enter ${Math.max(0, remaining! - 180)}–${remaining} remaining.` : 'Enter a score from 0 to 180.')
           : remainingText === '' ? 'Enter what is left after your visit.' : `${remaining} → ${remainingText} remaining · ${points} scored`}

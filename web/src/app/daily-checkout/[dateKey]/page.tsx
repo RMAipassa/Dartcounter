@@ -301,6 +301,7 @@ export default function DailyCheckoutGamePage() {
                   : boardVisit ? `${boardVisit} of 3 darts captured. Review, then remove them to score.` : 'Autodarts connected'
               : boardState.lastError ?? (boardState.status === 'CONNECTING' ? 'Connecting to Autodarts…' : 'Autodarts disconnected')}
           </div> : null}
+          {boardState?.supportsBoardControls ? <AutodartsBoardControls serverUrl={serverUrl} disabled={busy} showHelp={false} /> : null}
           <DartKeypad darts={darts} revision={revision} onDartChange={(index, dart) => {
             const draft = dartsRef.current.slice()
             draft[index] = dart
@@ -311,9 +312,6 @@ export default function DailyCheckoutGamePage() {
       </div>
 
       <ScoringMenu>
-        {boardState?.supportsBoardControls ? <ScoringMenuSection title="Autodarts board">
-          <AutodartsBoardControls serverUrl={serverUrl} disabled={busy} />
-        </ScoringMenuSection> : null}
         <ScoringMenuSection title="Run settings">
           <div className="row">
             <button className="btn" onClick={resetRun} disabled={busy || view == null}>Reset run</button>
