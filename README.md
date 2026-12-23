@@ -288,4 +288,8 @@ Match results are now persisted for authenticated users.
 - API endpoints:
   - `GET /api/stats/me` (requires `Authorization: Bearer <token>`)
   - `GET /api/stats/global`
-- Web view: `/account`
+- Web view: **Account → Stats** (`/account#stats`)
+
+**Account → Stats → Practice** shows private history for X01 Practice, Random Checkout, Doubles, and Trebles. It includes all-time totals, the 10 most recent results per mode, and per-target hit rates for Doubles and Trebles. Confirmed visits count even in unfinished legs or runs; undo updates the saved stats. Sign in to record new visits. Earlier Practice sessions were not recorded.
+
+Practice history is stored under `data/practice-stats/` and survives server restarts. It is included in `GET /api/stats/me` without affecting match stats, global records, or friends leaderboards.

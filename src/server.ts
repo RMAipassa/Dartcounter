@@ -35,6 +35,7 @@ import {
   setUserAutodartsCredentials,
   setUserAutodartsDevice,
 } from './auth/store'
+import { getPracticeStats, savePracticeStats } from './auth/practice-stats'
 import { getGlobalRecords, getUserStats, recordFinishedMatch } from './auth/stats'
 import {
   getDailyCheckoutTarget,
@@ -94,6 +95,7 @@ import {
   reorderPlayers,
   restoreRooms,
   updateSavedRoom,
+  type RoomState,
 } from './store/memory'
 
 function randomId(bytes: number): string {
@@ -933,7 +935,8 @@ app.get('/api/stats/me', (req, res) => {
     res.status(401).json({ ok: false, message: 'Not authenticated' })
     return
   }
-  res.status(200).json({ ok: true, stats: getUserStats(user.id) })
+  res.set('Cache-Control', 'private, no-store')
+  res.status(200).json({ ok: true, stats: { ...getUserStats(user.id), practice: getPracticeStats(user.id) } })
 })
 
 app.get('/api/stats/global', (_req, res) => {
@@ -2008,6 +2011,21 @@ function syncRoomAutodartsBinding(roomCode: string): void {
   bindPersonalAutodartsBoard(roomCode, userId, board)
 }
 
+function updateScoredRoom<T>(room: RoomState, update: () => T): T {
+  return updateSavedRoom(room, () => {
+    const result = update()
+    if (room.match.settings.gameType === 'PRACTICE' && room.hostUserId) {
+      try {
+        savePracticeStats(room.hostUserId, room.code, room.createdAt, room.match)
+      } catch (error) {
+        console.error(`[practice] Could not save stats for ${room.code}`, error)
+        throw new GameRuleError('MATCH_SAVE_FAILED', 'Could not save practice stats. The change was not applied.')
+      }
+    }
+    return result
+  })
+}
+
 function submitTurnForCurrentPlayer(args: {
   roomCode: string
   input: TurnInput
@@ -2047,7 +2065,7 @@ function submitTurnForCurrentPlayer(args: {
   let finishedSetNumber: number | null = null
   let winnerId: string | null = null
 
-  const matchFinished = updateSavedRoom(room, () => {
+  const matchFinished = updateScoredRoom(room, () => {
     if (!room.match.lockedAt) room.match.lockedAt = Date.now()
     const turn: TurnRecord = { id: randomId(9), playerId: currentPlayerId, createdAt: Date.now(), input: args.input }
     const leg = room.match.legs[room.match.currentLegIndex]
@@ -3424,7 +3442,7 @@ io.on('connection', (socket) => {
       const room = getRoom(code)
       assertHost(room, hostSecret)
 
-      updateSavedRoom(room, () => {
+      updateScoredRoom(room, () => {
         // Find last turn in current leg, or previous leg.
         const settings = room.match.settings
         const continuousPractice = settings.gameType === 'PRACTICE' && settings.practiceMode === 'X01'
@@ -3446,10 +3464,15 @@ io.on('connection', (socket) => {
         const popped = leg.turns.pop()
         if (!popped) throw new GameRuleError('NOTHING_TO_UNDO', 'No turns to undo')
 
+        if (settings.gameType === 'PRACTICE' && room.match.status === 'FINISHED') {
+          leg.winnerPlayerId = null
+          room.match.status = 'LIVE'
+        }
+
         // If we undid the first ever turn, unlock settings.
         if (totalTurnsInMatch(room.match) === 0) {
           room.match.lockedAt = null
-          if (room.match.status === 'LIVE' && !continuousPractice) room.match.status = 'LOBBY'
+          if (room.match.status === 'LIVE' && settings.gameType !== 'PRACTICE') room.match.status = 'LOBBY'
         }
       })
 

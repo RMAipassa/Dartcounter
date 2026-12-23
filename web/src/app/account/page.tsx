@@ -8,6 +8,7 @@ import AutodartsBoardControls from '@/components/AutodartsBoardControls'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { rememberRoomIdentity } from '@/lib/room-session'
+import type { PracticeMode } from '@/lib/types'
 import AdminRecovery from './AdminRecovery'
 
 type MeUser = {
@@ -31,6 +32,7 @@ type AutodartsBoardRequest = {
 }
 
 type MeStats = {
+  practice?: Record<PracticeMode, PracticeModeStats>
   allTime: {
     totalGames: number
     wins: number
@@ -103,6 +105,41 @@ type MeStats = {
     }
   }
 }
+
+type PracticeModeStats = {
+  allTime: {
+    sessions: number
+    visits: number
+    completed: number
+    dartsThrown: number
+    threeDartAvg: number | null
+    highestVisit: number | null
+    highestFinish: number | null
+    targetHits: number
+    hitRate: number | null
+  }
+  targets: Array<{ segment: number; hits: number; attempts: number }>
+  recent: Array<{
+    id: string
+    legNumber: number
+    updatedAt: number
+    startScore: number
+    remaining: number
+    completed: boolean
+    dartsThrown: number
+    threeDartAvg: number | null
+    finish: number | null
+    targetHits: number
+    hitRate: number | null
+  }>
+}
+
+const practiceModes: Array<{ id: PracticeMode; label: string }> = [
+  { id: 'X01', label: 'X01 Practice' },
+  { id: 'RANDOM_CHECKOUT', label: 'Random Checkout' },
+  { id: 'DOUBLES', label: 'Doubles' },
+  { id: 'TRIPLES', label: 'Trebles' },
+]
 
 type GlobalRecords = {
   byMode: {
@@ -239,7 +276,10 @@ export default function AccountPage() {
   const [incomingChallenges, setIncomingChallenges] = useState<IncomingChallenge[]>([])
   const [incomingInvites, setIncomingInvites] = useState<IncomingRoomInvite[]>([])
   const [uiDensity, setUiDensity] = useState<'spacious' | 'compact'>('spacious')
-  const [statsModeView, setStatsModeView] = useState<'X01' | 'AROUND'>('X01')
+  const [selectedStatsMode, setSelectedStatsMode] = useState<'X01' | 'AROUND' | 'PRACTICE'>('X01')
+  const [practiceMode, setPracticeMode] = useState<PracticeMode>('X01')
+  const statsModeView = selectedStatsMode === 'AROUND' ? 'AROUND' : 'X01'
+  const showPracticeStats = Boolean(me && selectedStatsMode === 'PRACTICE')
   const [section, setSection] = useState<AccountSection>('overview')
 
   useEffect(() => {
@@ -1023,13 +1063,21 @@ export default function AccountPage() {
       <SectionPanel group="account" id="stats" active={currentSection}>
       <section className="card sectionCard col">
         <div className="row spread">
-          <h2 className="sectionTitle">{me ? 'Match stats' : 'Global records'}</h2>
+          <h2 className="sectionTitle">{showPracticeStats ? 'Practice stats' : me ? 'Match stats' : 'Global records'}</h2>
           <div className="settingsOptions" role="group" aria-label="Stats game mode">
-            <button className="btn" aria-pressed={statsModeView === 'X01'} onClick={() => setStatsModeView('X01')}>X01</button>
-            <button className="btn" aria-pressed={statsModeView === 'AROUND'} onClick={() => setStatsModeView('AROUND')}>Around</button>
+            <button className="btn" aria-pressed={!showPracticeStats && statsModeView === 'X01'} onClick={() => setSelectedStatsMode('X01')}>X01</button>
+            <button className="btn" aria-pressed={statsModeView === 'AROUND'} onClick={() => setSelectedStatsMode('AROUND')}>Around</button>
+            {me ? <button className="btn" aria-pressed={showPracticeStats} onClick={() => setSelectedStatsMode('PRACTICE')}>Practice</button> : null}
           </div>
         </div>
-        {stats && statsModeView === 'X01' ? <FactTiles facts={[
+        {showPracticeStats ? <>
+          <div className="settingsOptions" role="group" aria-label="Practice mode">
+            {practiceModes.map(({ id, label }) => (
+              <button key={id} className="btn" aria-pressed={practiceMode === id} onClick={() => setPracticeMode(id)}>{label}</button>
+            ))}
+          </div>
+          <PracticeStats mode={practiceMode} stats={stats?.practice?.[practiceMode]} />
+        </> : stats && statsModeView === 'X01' ? <FactTiles facts={[
           ['Games played', stats.allTime.totalGames], ['Win rate', percent(stats.allTime.winRate)], ['3-dart average', stats.allTime.threeDartAvg ?? '–'],
         ]} /> : stats?.byMode?.AROUND && statsModeView === 'AROUND' ? <FactTiles facts={[
           ['Games played', stats.byMode.AROUND.allTime.totalGames], ['Win rate', percent(stats.byMode.AROUND.allTime.winRate)], ['Darts thrown', stats.byMode.AROUND.allTime.dartsThrown],
@@ -1038,7 +1086,7 @@ export default function AccountPage() {
         {!me && !records ? <p className="help sectionMuted">No records available yet.</p> : null}
       </section>
 
-      <details className="card sectionCard sectionFold" hidden={!stats}><summary>Detailed stats</summary>
+      <details className="card sectionCard sectionFold" hidden={!stats || showPracticeStats}><summary>Detailed stats</summary>
       {stats && statsModeView === 'X01' ? (
         <div className="grid2">
           <div className="card" style={{ padding: 16 }}>
@@ -1129,8 +1177,8 @@ export default function AccountPage() {
       ) : null}
       </details>
 
-      {me && records ? <details className="card sectionCard sectionFold"><summary>Global records</summary><RecordRows records={records.byMode[statsModeView]} mode={statsModeView} /></details> : null}
-      {me ? <details className="card sectionCard sectionFold"><summary>Friends leaderboard</summary><div className="col">
+      {me && records && !showPracticeStats ? <details className="card sectionCard sectionFold"><summary>Global records</summary><RecordRows records={records.byMode[statsModeView]} mode={statsModeView} /></details> : null}
+      {me && !showPracticeStats ? <details className="card sectionCard sectionFold"><summary>Friends leaderboard</summary><div className="col">
         <div className="row"><button className="btn" disabled={busy} onClick={() => void refreshFriendsLeaderboard(serverUrl, setFriendsLeaderboard, statsModeView)}>Refresh leaderboard</button></div>
         {friendsLeaderboard.length ? <div className="nameList">{friendsLeaderboard.map((row) => {
           const { allTime, lastTen } = modeStats(row, statsModeView)
@@ -1146,6 +1194,62 @@ export default function AccountPage() {
       {error ? <div className="toast" role="status">{error}</div> : null}
     </main>
   )
+}
+
+function PracticeStats({ mode, stats }: { mode: PracticeMode; stats?: PracticeModeStats }) {
+  if (!stats) return <p className="help sectionMuted">Practice stats are unavailable.</p>
+  if (!stats.allTime.sessions) {
+    return <p className="help sectionMuted">No visits saved for this mode yet. <Link href="/create?mode=practice">Start a practice session</Link> to track your results.</p>
+  }
+
+  const targetPractice = mode === 'DOUBLES' || mode === 'TRIPLES'
+  const resultLabel = targetPractice ? 'runs' : mode === 'RANDOM_CHECKOUT' ? 'checkouts' : 'legs'
+  const { allTime, targets, recent } = stats
+  const facts: Array<[string, string | number]> = [
+    ['Sessions', allTime.sessions],
+    [`Completed ${resultLabel}`, allTime.completed],
+    ['Visits', allTime.visits],
+    ['Darts thrown', allTime.dartsThrown],
+  ]
+  if (targetPractice) {
+    facts.push(['Targets hit', allTime.targetHits], ['Hit rate', percent(allTime.hitRate)])
+  } else {
+    facts.push(
+      ['3-dart average', allTime.threeDartAvg ?? '–'],
+      ['Highest visit', allTime.highestVisit ?? '–'],
+      ['Highest checkout', allTime.highestFinish ?? '–'],
+    )
+  }
+  const targetLabel = (segment: number) => segment === 25 ? '50 (double bull)' : `${mode === 'DOUBLES' ? 'D' : 'T'}${segment}`
+
+  return <>
+    <h3 className="sectionSubheading">All time</h3>
+    <FactTiles facts={facts} />
+    {targetPractice && targets.length > 0 ? <div className="col">
+      <h3 className="sectionSubheading">Hit rate by target</h3>
+      <FactTiles facts={targets.map(({ segment, hits, attempts }) => [
+        targetLabel(segment), `${hits}/${attempts} · ${percent(Number((100 * hits / attempts).toFixed(2)))}`,
+      ])} />
+    </div> : null}
+    <div className="col">
+      <h3 className="sectionSubheading">Recent {resultLabel} (up to 10)</h3>
+      <p className="help sectionMuted">Includes unfinished results with confirmed visits.</p>
+      <div className="nameList">{recent.map((result) => (
+        <NameRow
+          key={result.id}
+          name={targetPractice ? 'Target run' : mode === 'X01' ? `${result.startScore} · Leg ${result.legNumber}` : `${result.startScore} checkout`}
+          badge={<span className="nameTag">{result.completed ? 'Completed' : 'Unfinished'}</span>}
+          detail={<div className="col" style={{ gap: 2 }}>
+            <span>{result.dartsThrown} darts · {targetPractice
+              ? `${result.targetHits} hits · ${percent(result.hitRate)} hit rate`
+              : `${result.threeDartAvg ?? '–'} avg`}{result.finish !== null ? ` · ${result.finish} finish` : null}
+              {!result.completed ? ` · ${targetPractice ? `Next target: ${targetLabel(result.remaining)}` : `${result.remaining} left`}` : null}</span>
+            <time dateTime={new Date(result.updatedAt).toISOString()}>{new Date(result.updatedAt).toLocaleString()}</time>
+          </div>}
+        />
+      ))}</div>
+    </div>
+  </>
 }
 
 function FactTiles({ facts }: { facts: Array<[string, string | number]> }) {

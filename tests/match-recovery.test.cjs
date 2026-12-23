@@ -312,3 +312,121 @@ test('lists only authorized open matches and restores the owner on another devic
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('saves private practice stats for confirmed visits, including undo and server restart', { timeout: 40_000 }, async () => {
+  const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-practice-stats-'))
+  const sockets = new Set()
+  let server
+  try {
+    server = await startServer(cwd)
+
+    async function register(email, displayName) {
+      const response = await fetch(`${server.url}/api/auth/register`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, displayName, password: 'fixture-practice-stats' }),
+      })
+      assert.equal(response.status, 200)
+      return (await response.json()).token
+    }
+
+    async function getStats(token) {
+      const response = await fetch(`${server.url}/api/stats/me`, { headers: { authorization: `Bearer ${token}` } })
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get('cache-control'), 'private, no-store')
+      return (await response.json()).stats
+    }
+
+    const token = await register('practice-owner@example.test', 'Practice owner')
+    const otherToken = await register('practice-other@example.test', 'Other user')
+    const initialStats = await getStats(token)
+    const auth = { name: 'Practice owner', authToken: token }
+    let player = await client(server.url, sockets)
+    const room = await emit(player, 'room:create', { ...auth, settings: { ...practice, startScore: 121 } })
+    const submit = (payload) => eventWithSnapshot(player, 'game:submitTurn', payload)
+    const undo = (hostSecret) => eventWithSnapshot(player, 'game:undoLastTurn', { hostSecret })
+    const finish = { darts: [{ segment: 20, multiplier: 3 }, { segment: 7, multiplier: 3 }, { segment: 20, multiplier: 2 }] }
+
+    assert.deepEqual((await getStats(token)).practice, initialStats.practice)
+    await submit({ total: 60 })
+    const unfinished = (await getStats(token)).practice.X01
+    assert.equal(unfinished.allTime.threeDartAvg, 60)
+    assert.equal(unfinished.allTime.completed, 0)
+    assert.equal(unfinished.recent[0].remaining, 61)
+
+    const bust = await submit({ total: 100 })
+    assert.equal(bust.snapshot.match.leg.turns.at(-1).isBust, true)
+    assert.equal((await getStats(token)).practice.X01.allTime.threeDartAvg, 30)
+    await undo(room.hostSecret)
+    assert.deepEqual((await getStats(token)).practice.X01, unfinished)
+    await undo(room.hostSecret)
+    assert.deepEqual((await getStats(token)).practice, initialStats.practice)
+
+    await submit(finish)
+    assert.equal((await getStats(token)).practice.X01.recent.length, 1)
+    await undo(room.hostSecret)
+    assert.deepEqual((await getStats(token)).practice, initialStats.practice)
+    await submit(finish)
+
+    player.close()
+    player = await client(server.url, sockets)
+    await emit(player, 'room:join', { ...auth, code: room.code })
+    await submit({ total: 60 })
+    const x01Stats = (await getStats(token)).practice.X01
+    assert.equal(x01Stats.allTime.sessions, 1)
+    assert.equal(x01Stats.allTime.visits, 2)
+    assert.equal(x01Stats.allTime.completed, 1)
+    assert.equal(x01Stats.allTime.highestFinish, 121)
+    assert.equal(x01Stats.allTime.threeDartAvg, 90.5)
+    assert.deepEqual(x01Stats.recent.map((leg) => [leg.legNumber, leg.completed, leg.dartsThrown]), [[2, false, 3], [1, true, 3]])
+
+    const miss = { segment: 0, multiplier: 0 }
+    const random = await eventWithSnapshot(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'RANDOM_CHECKOUT' } })
+    const target = random.snapshot.match.leg.players[0].remaining
+    await submit({ darts: [miss] })
+    const randomStats = (await getStats(token)).practice.RANDOM_CHECKOUT
+    assert.equal(randomStats.recent[0].startScore, target)
+    assert.equal(randomStats.allTime.threeDartAvg, 0)
+    assert.equal(randomStats.allTime.dartsThrown, 1)
+
+    await emit(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'DOUBLES' } })
+    await submit({ darts: [miss, { segment: 1, multiplier: 2 }, { segment: 1, multiplier: 2 }] })
+    const doubles = (await getStats(token)).practice.DOUBLES
+    assert.equal(doubles.allTime.hitRate, 33.33)
+    assert.deepEqual(doubles.targets, [{ segment: 1, attempts: 2, hits: 1 }, { segment: 2, attempts: 1, hits: 0 }])
+
+    const trebleRoom = await emit(player, 'room:create', { ...auth, settings: { ...practice, practiceMode: 'TRIPLES' } })
+    const trebles = Array.from({ length: 20 }, (_, index) => ({ segment: index + 1, multiplier: 3 }))
+    for (let index = 0; index < 18; index += 3) await submit({ darts: trebles.slice(index, index + 3) })
+    await submit({ darts: [...trebles.slice(18), miss] })
+    const completedRun = (await getStats(token)).practice.TRIPLES
+    assert.equal(completedRun.allTime.completed, 1)
+    assert.equal(completedRun.allTime.hitRate, 100)
+    assert.equal(completedRun.allTime.dartsThrown, 20)
+    assert.equal((await undo(trebleRoom.hostSecret)).snapshot.match.status, 'LIVE')
+    const undoneRun = (await getStats(token)).practice.TRIPLES
+    assert.equal(undoneRun.allTime.completed, 0)
+    assert.equal(undoneRun.allTime.dartsThrown, 18)
+    assert.equal(undoneRun.recent[0].remaining, 19)
+
+    await emit(player, 'room:create', { name: 'Anonymous player', settings: practice })
+    await submit({ total: 99 })
+    const saved = await getStats(token)
+    assert.deepEqual(saved.practice, { X01: x01Stats, RANDOM_CHECKOUT: randomStats, DOUBLES: doubles, TRIPLES: undoneRun })
+    assert.deepEqual(saved.allTime, initialStats.allTime)
+    assert.deepEqual(saved.byMode, initialStats.byMode)
+    assert.equal((await fetch(`${server.url}/api/stats/me`)).status, 401)
+    assert.deepEqual((await getStats(otherToken)).practice, initialStats.practice)
+    const global = await (await fetch(`${server.url}/api/stats/global`)).json()
+    assert.deepEqual(Object.keys(global.records.byMode), ['X01', 'AROUND'])
+    const friends = await (await fetch(`${server.url}/api/stats/friends`, { headers: { authorization: `Bearer ${token}` } })).json()
+    assert.ok(!Object.hasOwn(friends.rows[0], 'practice'))
+
+    await stopServer(server)
+    server = await startServer(cwd)
+    assert.deepEqual((await getStats(token)).practice, saved.practice)
+  } finally {
+    for (const socket of sockets) socket.close()
+    await stopServer(server)
+    await rm(cwd, { recursive: true, force: true })
+  }
+})

@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import type { GameSettings, X01MatchState } from '../game/types'
+import { writeJsonAtomically } from './json-file'
 
 export type SavedMatch = {
   code: string
@@ -80,15 +80,7 @@ export function readSavedMatches(settings: z.ZodType<GameSettings>): SavedMatch[
 
 export function writeSavedMatch(room: SavedMatch): void {
   const file = path.join(directory, `${roomCode.parse(room.code)}.json`)
-  mkdirSync(directory, { recursive: true })
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temporary, JSON.stringify({ version: 1, room }), { mode: 0o600, flag: 'wx', flush: true })
-    renameSync(temporary, file)
-  } catch (error) {
-    try { rmSync(temporary, { force: true }) } catch { /* keep the original error */ }
-    throw error
-  }
+  writeJsonAtomically(file, { version: 1, room })
 }
 
 export function removeSavedMatch(code: string): void {
