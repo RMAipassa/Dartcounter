@@ -1,4 +1,5 @@
 import type { Dart } from './types'
+import { DOUBLE_OUT_CHART } from './double-out-chart'
 
 export type OutRule = 'ANY' | 'DOUBLE' | 'MASTER'
 
@@ -39,6 +40,7 @@ function allDarts(): Dart[] {
 }
 
 const DARTS = allDarts()
+const DARTS_BY_LABEL = new Map(DARTS.map((dart) => [dartLabel(dart), dart]))
 const DARTS_BY_POINTS = new Map<number, Dart[]>()
 for (const dart of DARTS) {
   const points = dartPoints(dart)
@@ -89,6 +91,15 @@ export function suggestCheckout(args: {
 
   const maxDarts = Math.min(3, args.maxDarts ?? 3)
   const outRule = args.outRule
+  const chartRoute = outRule === 'DOUBLE' ? DOUBLE_OUT_CHART[remaining] : undefined
+  if (chartRoute) {
+    const labels = chartRoute.split(' ')
+    if (labels.length <= maxDarts) {
+      const darts = labels.map((label) => DARTS_BY_LABEL.get(label))
+      if (darts.every((dart) => dart !== undefined)) return { darts, labels }
+    }
+  }
+
   const results: Dart[][] = []
 
   function dfs(need: number, left: number, path: Dart[]) {
