@@ -38,12 +38,12 @@
 }
 
 :root[data-ui-theme='black'] {
-  --bg0: #000;
+  --bg0: #101010;
   --bg1: #080808;
-  --panel: #101010;
+  --panel: #000;
   --panel2: #191919;
-  --border: #343434;
-  --inset: #080808;
+  --border: #404040;
+  --inset: #000;
   --control: #191919;
   --control-hover: #292929;
   --control-border: #484848;
@@ -58,7 +58,7 @@
   --board-green: #34834b;
   --board-cream: #f3f3f0;
   --score-secondary: #dedede;
-  --score-current-bg: #101b12;
+  --score-current-bg: #303030;
   --scoring-toggle-bg: #202020;
   --scoring-toggle-border: #575757;
   --scoring-toggle-hover: #303030;
@@ -67,7 +67,7 @@
   --cta: #b8322a;
   --cta-hover: #d23b31;
   --on-cta: #fff;
-  --active-bg: #101b12;
+  --active-bg: #181818;
   --shadow: 0 18px 45px #000b;
 }
 
@@ -349,6 +349,7 @@ input[type='checkbox'] { accent-color: var(--cta); }
 .scoreAvatar[data-tone='1'] { --avatar-bg: #243a51; --avatar-ink: #d4e9ff; }
 .scoreAvatar[data-tone='2'] { --avatar-bg: #482e34; --avatar-ink: #f5d3d8; }
 .scoreAvatar[data-tone='3'] { --avatar-bg: #293d38; --avatar-ink: #d0ebe2; }
+:root[data-ui-theme='black'] .matchGamePage .scoreAvatar[data-tone='3'] { --avatar-bg: #383838; --avatar-ink: #f0f0f0; }
 .matchGamePage .playerBigNum { justify-self: center; text-align: center; }
 .scoreCardDetails { display: grid; justify-items: center; gap: 7px; }
 .scoreDarts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; width: 100%; }
