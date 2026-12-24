@@ -64,6 +64,12 @@ async function exerciseBoard(t, source) {
   let state = { running: true, numThrows: 1, throws: [dart] }
   const boardCommands = []
   board = createServer((req, res) => {
+    if (req.method === 'PUT' && req.url === '/api/start') {
+      boardCommands.push(req.url)
+      state = { running: true, status: 'throw', event: 'started', throws: [] }
+      res.writeHead(204).end()
+      return
+    }
     if (req.method === 'POST' && req.url === '/api/reset') {
       boardCommands.push(req.url)
       // Some board versions only report that the throws list emptied.
@@ -159,6 +165,12 @@ async function exerciseBoard(t, source) {
     const stopped = await post(`${boardSettings}/test`, {}, login.token)
     assert.equal(stopped.ok, false)
     assert.match(stopped.message, /Start detection/)
+    const started = await post(boardCommand, { action: 'start' }, login.token)
+    assert.deepEqual(started, { ok: true, message: 'Board detection started. Ready to throw.' })
+    assert.deepEqual(boardCommands, ['/api/start'])
+    assert.deepEqual(await post(boardCommand, { action: 'start' }, login.token), {
+      ok: true, message: 'Board detection is already running.',
+    })
     state.running = true
     assert.equal((await post(`${boardSettings}/test`, {}, login.token)).ok, true)
   }
@@ -260,7 +272,7 @@ async function exerciseBoard(t, source) {
     state = { running: true, status: 'throw', event: 'manualReset' }
   } else {
     assert.equal((await post(boardCommand, { action: 'reset' }, login.token)).ok, true)
-    assert.deepEqual(boardCommands, ['/api/reset'])
+    assert.deepEqual(boardCommands, ['/api/start', '/api/reset'])
   }
   const paused = await reset
   assert.equal(paused.room.autodartsPending.id, stuckPending.id)
@@ -392,7 +404,7 @@ async function exerciseBoard(t, source) {
     }
     assert.deepEqual(await calibration, { ok: true, message: 'Calibration finished. Ready to throw.' })
     assert.equal((await calibrationUpdate).type, 'RESET')
-    assert.deepEqual(boardCommands, ['/api/reset', '/api/config/calibration/auto'])
+    assert.deepEqual(boardCommands, ['/api/start', '/api/reset', '/api/config/calibration/auto'])
 
     const afterCalibration = boardUpdate('day-next-visit', (update) => update.type === 'DART')
     state = { running: true, status: 'throw', event: 'throwDetected', throws: [{ segmentNumber: 8, multiplier: 2 }] }

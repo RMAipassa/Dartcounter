@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react'
 
-type BoardAction = 'calibrate' | 'reset'
+type BoardAction = 'start' | 'calibrate' | 'reset'
 
 export default function AutodartsBoardControls({ serverUrl, disabled = false, showHelp = true }: {
   serverUrl: string
@@ -40,6 +40,9 @@ export default function AutodartsBoardControls({ serverUrl, disabled = false, sh
   return (
     <div className="col" role="group" aria-label="Autodarts board controls">
       <div className="row">
+        <button type="button" className="btn btnPrimary" disabled={disabled || action !== null} onClick={() => void send('start')}>
+          {action === 'start' ? 'Starting…' : 'Start board'}
+        </button>
         <button type="button" className="btn" disabled={disabled || action !== null} onClick={() => void send('calibrate')}>
           {action === 'calibrate' ? 'Calibrating…' : 'Calibrate board'}
         </button>

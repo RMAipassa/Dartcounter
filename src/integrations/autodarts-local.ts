@@ -5,11 +5,13 @@ import type { Dart } from '../game/types'
 export type BoardInput = Dart | { type: 'TAKEOUT' | 'RESET' }
 
 const boardCommandPaths = {
-  calibrate: '/api/config/calibration/auto',
-  reset: '/api/reset',
+  start: { path: '/api/start', method: 'PUT' },
+  calibrate: { path: '/api/config/calibration/auto', method: 'POST' },
+  reset: { path: '/api/reset', method: 'POST' },
 }
 type BoardState = Awaited<ReturnType<typeof readBoardState>>
 type CalibrationOutcome = 'READY' | 'READY_UNCONFIRMED' | 'DETECTION_STOPPED' | 'FINISHED' | 'UNCONFIRMED'
+type BoardCommandOutcome = CalibrationOutcome | 'STARTED' | 'ALREADY_RUNNING'
 const activeBoardCommands = new Set<string>()
 const boardWatchers = new Map<string, Set<(state: BoardState | null) => void>>()
 
@@ -93,7 +95,18 @@ async function waitForCalibration(stateUrl: URL, before: BoardState): Promise<{
   return { state, outcome: state && readyToThrow(state) ? 'READY_UNCONFIRMED' : 'UNCONFIRMED' }
 }
 
-export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boardCommandPaths): Promise<CalibrationOutcome | null> {
+async function waitForDetectionStart(stateUrl: URL): Promise<BoardState | null> {
+  const timeout = AbortSignal.timeout(10_000)
+  let state: BoardState | null = null
+  while (!timeout.aborted) {
+    state = await readBoardState(stateUrl, timeout).catch(() => null)
+    if (state?.running && !state.calibrating) return state
+    await delay(500, undefined, { signal: timeout }).catch(() => undefined)
+  }
+  return state
+}
+
+export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boardCommandPaths): Promise<BoardCommandOutcome | null> {
   const origin = boardUrl.origin
   if (activeBoardCommands.has(origin)) throw new Error('BOARD_COMMAND_BUSY')
   activeBoardCommands.add(origin)
@@ -104,10 +117,12 @@ export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boar
     const stateUrl = new URL('/api/state', boardUrl)
     const state = await readBoardState(stateUrl)
     if (state.status === 'calibrating') throw new Error('BOARD_COMMAND_BUSY')
+    if (action === 'start' && state.running) return 'ALREADY_RUNNING'
 
     boardMayHaveChanged = true
-    const response = await fetch(new URL(boardCommandPaths[action], boardUrl), {
-      method: 'POST',
+    const command = boardCommandPaths[action]
+    const response = await fetch(new URL(command.path, boardUrl), {
+      method: command.method,
       redirect: 'error',
       signal: AbortSignal.timeout(action === 'calibrate' ? 60_000 : 10_000),
     }).catch(() => { throw new Error('BOARD_COMMAND_UNCONFIRMED') })
@@ -120,6 +135,11 @@ export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boar
       const calibration = await waitForCalibration(stateUrl, state)
       stateAfterCommand = calibration.state
       return calibration.outcome
+    }
+    if (action === 'start') {
+      stateAfterCommand = await waitForDetectionStart(stateUrl)
+      if (!stateAfterCommand?.running || stateAfterCommand.calibrating) throw new Error('BOARD_START_UNCONFIRMED')
+      return 'STARTED'
     }
 
     // Let polling resume from the cleared state before telling the player to throw again.

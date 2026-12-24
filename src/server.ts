@@ -869,7 +869,7 @@ app.post('/api/auth/autodarts-board/requests/:userId', (req, res) => {
   res.json({ ok: true })
 })
 
-const boardCommandSchema = z.strictObject({ action: z.enum(['calibrate', 'reset']) })
+const boardCommandSchema = z.strictObject({ action: z.enum(['start', 'calibrate', 'reset']) })
 
 app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command'], async (req, res) => {
   const user = requireAuthedUser(req)
@@ -889,7 +889,7 @@ app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command']
 
   const action = req.path.endsWith('/test') ? 'test' : boardCommandSchema.safeParse(req.body).data?.action
   if (!action) {
-    res.status(400).json({ ok: false, message: 'Choose Calibrate board or Reset detection.' })
+    res.status(400).json({ ok: false, message: 'Choose Start board, Calibrate board, or Reset detection.' })
     return
   }
 
@@ -906,6 +906,10 @@ app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command']
       res.status(502).json({ ok: false, message: 'Dartcounter could not confirm calibration finished. Check Board Manager before throwing.' })
       return
     }
+    if (outcome === 'STARTED' || outcome === 'ALREADY_RUNNING') {
+      res.json({ ok: true, message: outcome === 'STARTED' ? 'Board detection started. Ready to throw.' : 'Board detection is already running.' })
+      return
+    }
     const messages = {
       READY: 'Calibration finished. Ready to throw.',
       READY_UNCONFIRMED: 'Board is ready to throw. Board Manager did not confirm a new calibration.',
@@ -920,6 +924,7 @@ app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command']
       BOARD_COMMAND_UNCONFIRMED: 'Board Manager did not confirm the command. Check the board before trying again.',
       BOARD_COMMAND_UNSUPPORTED: 'This version of Board Manager does not support that command.',
       BOARD_COMMAND_REJECTED: 'Board Manager rejected the command. Check the board and try again.',
+      BOARD_START_UNCONFIRMED: 'Board Manager accepted the start command, but Dartcounter could not confirm detection is running. Check Board Manager before throwing.',
       BRIDGE_BOARD_DETECTION_STOPPED: 'Board Manager is reachable. Start detection in Autodarts and try again.',
       BRIDGE_BOARD_UNREACHABLE: 'Dartcounter could not reach Board Manager. Check the address and that the board is on a network the server can reach.',
     }
