@@ -8,6 +8,7 @@ import AutodartsBoardControls from '@/components/AutodartsBoardControls'
 import FactTiles from '@/components/FactTiles'
 import PracticeStatTiles, { practiceTargetLabel } from '@/components/PracticeStatTiles'
 import { getServerUrl } from '@/lib/config'
+import { applyUiTheme, readUiTheme, type UiTheme } from '@/lib/appearance'
 import { getSocket } from '@/lib/socket'
 import { rememberRoomIdentity } from '@/lib/room-session'
 import type { PracticeMode, PracticePerformance } from '@/lib/types'
@@ -268,6 +269,7 @@ export default function AccountPage() {
   const [incomingChallenges, setIncomingChallenges] = useState<IncomingChallenge[]>([])
   const [incomingInvites, setIncomingInvites] = useState<IncomingRoomInvite[]>([])
   const [uiDensity, setUiDensity] = useState<'spacious' | 'compact'>('spacious')
+  const [uiTheme, setUiTheme] = useState<UiTheme>('classic')
   const [selectedStatsMode, setSelectedStatsMode] = useState<'X01' | 'AROUND' | 'PRACTICE'>('X01')
   const [practiceMode, setPracticeMode] = useState<PracticeMode>('X01')
   const statsModeView = selectedStatsMode === 'AROUND' ? 'AROUND' : 'X01'
@@ -337,6 +339,10 @@ export default function AccountPage() {
     if (typeof window === 'undefined') return
     const current = localStorage.getItem('dc_uiDensity')
     setUiDensity(current === 'compact' ? 'compact' : 'spacious')
+    const syncTheme = () => setUiTheme(readUiTheme())
+    syncTheme()
+    window.addEventListener('dc:uiThemeChanged', syncTheme)
+    return () => window.removeEventListener('dc:uiThemeChanged', syncTheme)
   }, [])
 
   useEffect(() => {
@@ -774,6 +780,12 @@ export default function AccountPage() {
     window.dispatchEvent(new Event('dc:uiDensityChanged'))
   }
 
+  function changeUiTheme(next: UiTheme) {
+    setUiTheme(next)
+    if (typeof window === 'undefined') return
+    applyUiTheme(next)
+  }
+
   const requestCount = (friends?.incoming.length ?? 0) + incomingChallenges.length + incomingInvites.length
   const resetting = Boolean(!me && resetToken)
   const currentSection = (!me && section === 'friends') || resetting ? 'overview' : section
@@ -943,6 +955,10 @@ export default function AccountPage() {
           <div className="row" role="group" aria-label="Layout density">
             <button className="btn" aria-pressed={uiDensity === 'spacious'} disabled={busy} onClick={() => applyUiDensity('spacious')}>Spacious</button>
             <button className="btn" aria-pressed={uiDensity === 'compact'} disabled={busy} onClick={() => applyUiDensity('compact')}>Compact</button>
+          </div>
+          <div className="row" role="group" aria-label="Color theme">
+            <button className="btn" aria-pressed={uiTheme === 'classic'} disabled={busy} onClick={() => changeUiTheme('classic')}>Classic · Green, red &amp; white</button>
+            <button className="btn" aria-pressed={uiTheme === 'black'} disabled={busy} onClick={() => changeUiTheme('black')}>Black · High contrast</button>
           </div>
         </section>
         <AdminRecovery key={me.id} serverUrl={serverUrl} />

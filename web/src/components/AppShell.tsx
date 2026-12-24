@@ -5,6 +5,7 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { getServerUrl } from '@/lib/config'
+import { applyUiTheme, readUiTheme, type UiTheme } from '@/lib/appearance'
 import { getSocket } from '@/lib/socket'
 import { hostSecretForRoom, rememberHostSecret, rememberRoomIdentity } from '@/lib/room-session'
 import Icon from './Icon'
@@ -32,6 +33,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [serverUrl, setServerUrl] = useState('')
   const [incomingRequestCount, setIncomingRequestCount] = useState(0)
   const [uiDensity, setUiDensity] = useState<'spacious' | 'compact'>('spacious')
+  const [uiTheme, setUiTheme] = useState<UiTheme>('classic')
   const [hostSecret, setHostSecret] = useState<string | null>(null)
   const [scoringMenuTarget, setScoringMenuTarget] = useState<HTMLDivElement | null>(null)
   const [undoing, setUndoing] = useState(false)
@@ -55,10 +57,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     }
     applyDensity()
 
+    const applyTheme = () => {
+      const theme = readUiTheme()
+      setUiTheme(theme)
+      document.documentElement.setAttribute('data-ui-theme', theme)
+    }
+    applyTheme()
+
     const onDensityChanged = () => applyDensity()
+    const onThemeChanged = () => applyTheme()
     window.addEventListener('dc:uiDensityChanged', onDensityChanged)
+    window.addEventListener('dc:uiThemeChanged', onThemeChanged)
     return () => {
       window.removeEventListener('dc:uiDensityChanged', onDensityChanged)
+      window.removeEventListener('dc:uiThemeChanged', onThemeChanged)
     }
   }, [])
 
@@ -286,6 +298,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     window.dispatchEvent(new Event('dc:uiDensityChanged'))
   }
 
+  function changeUiTheme(next: UiTheme) {
+    applyUiTheme(next)
+    setUiTheme(next)
+  }
+
   async function install() {
     try {
       if (!deferredPrompt) {
@@ -418,6 +435,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <div className="row" role="group" aria-label="Layout density">
               {(['spacious', 'compact'] as const).map((density) => (
                 <button key={density} className="btn" aria-pressed={uiDensity === density} onClick={() => applyUiDensity(density)}>{density === 'spacious' ? 'Spacious' : 'Compact'}</button>
+              ))}
+            </div>
+          </div>
+          <div className="row spread">
+            <span className="help">Color theme</span>
+            <div className="row" role="group" aria-label="Color theme">
+              {(['classic', 'black'] as const).map((theme) => (
+                <button key={theme} className="btn" aria-pressed={uiTheme === theme} onClick={() => changeUiTheme(theme)}>
+                  {theme === 'classic' ? 'Classic' : 'Black'}
+                </button>
               ))}
             </div>
           </div>

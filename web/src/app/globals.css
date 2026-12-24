@@ -19,6 +19,13 @@
   --board-red: #d9483b;
   --board-green: #397950;
   --board-cream: #e4dcc7;
+  --score-secondary: #cbd4c7;
+  --score-current-bg: #222b23;
+  --scoring-toggle-bg: #363b35;
+  --scoring-toggle-border: #646b62;
+  --scoring-toggle-hover: #484f47;
+  --scoring-toggle-hover-border: #747d71;
+  --score-mid: #9cbca8;
   --cta: #b8382d;
   --cta-hover: #c23f33;
   --on-cta: #fff8ed;
@@ -28,6 +35,40 @@
   --gutter: clamp(16px, 4vw, 46px);
   --dock: 68px;
   --shadow: 0 18px 45px #05070570;
+}
+
+:root[data-ui-theme='black'] {
+  --bg0: #000;
+  --bg1: #080808;
+  --panel: #101010;
+  --panel2: #191919;
+  --border: #343434;
+  --inset: #080808;
+  --control: #191919;
+  --control-hover: #292929;
+  --control-border: #484848;
+  --text: #fff;
+  --muted: #c6c6c6;
+  --bad: #ff8178;
+  --good: #8fe1a0;
+  --accent: #ff938b;
+  --accent-border: #e6534a;
+  --accent-surface: #301311;
+  --board-red: #e54a40;
+  --board-green: #34834b;
+  --board-cream: #f3f3f0;
+  --score-secondary: #dedede;
+  --score-current-bg: #101b12;
+  --scoring-toggle-bg: #202020;
+  --scoring-toggle-border: #575757;
+  --scoring-toggle-hover: #303030;
+  --scoring-toggle-hover-border: #777;
+  --score-mid: #a7d7b3;
+  --cta: #b8322a;
+  --cta-hover: #d23b31;
+  --on-cta: #fff;
+  --active-bg: #101b12;
+  --shadow: 0 18px 45px #000b;
 }
 
 :root[data-ui-density='compact'] { --radius: 12px; --gap: 8px; }
@@ -229,6 +270,11 @@ input[type='checkbox'] { accent-color: var(--cta); }
   flex-direction: column;
   min-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
 }
+:root[data-ui-theme='black'] .gameShell {
+  --scoring-selected: #d9d9d9;
+  --scoring-selected-hover: #f1f1f1;
+  --scoring-selected-ink: #111;
+}
 .gameShell > .container { display: flex; flex: 1; width: min(100%, 1600px); padding: clamp(8px, 2vw, 26px); }
 .gamePage { display: flex; flex: 1; flex-direction: column; gap: clamp(8px, 1.4vw, 18px); min-width: 0; }
 .scoringHeader { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; }
@@ -250,7 +296,7 @@ input[type='checkbox'] { accent-color: var(--cta); }
 .scoreName { font-size: clamp(14px, 2vw, 26px); font-weight: 800; overflow-wrap: anywhere; }
 .scoreTurn { background: var(--accent-surface); color: var(--accent); border: 1px solid var(--accent-border); border-radius: 5px; padding: 2px 4px; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
 .scoreMeta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 12px; font-weight: 680; overflow-wrap: anywhere; }
-.playerBigNum { align-self: center; color: #cbd4c7; font-weight: 850; font-size: clamp(48px, min(8vw, 20dvh), 140px); line-height: .9; letter-spacing: -.055em; }
+.playerBigNum { align-self: center; color: var(--score-secondary); font-weight: 850; font-size: clamp(48px, min(8vw, 20dvh), 140px); line-height: .9; letter-spacing: -.055em; }
 .playerCard[data-current='true'] .playerBigNum { color: var(--text); }
 .gamePlayers[data-solo='true'] .playerBigNum { font-size: clamp(65px, min(14vw, 29dvh), 214px); }
 .gamePlayers[data-many='true'] .playerBigNum { font-size: clamp(40px, min(7vw, 13dvh), 100px); }
@@ -295,7 +341,7 @@ input[type='checkbox'] { accent-color: var(--cta); }
 .gameShell .scoreSound { width: 44px; padding: 0; }
 .gameShell .scoreSound[aria-pressed='true'] { color: var(--accent); }
 .matchGamePage .playerCard { grid-template-rows: auto auto minmax(min-content, 1fr) auto; gap: clamp(5px, 1vw, 12px); }
-.matchGamePage .playerCard[data-current='true'] { background: #222b23; border: 1px solid var(--accent-border); box-shadow: inset 0 3px var(--accent-border); }
+.matchGamePage .playerCard[data-current='true'] { background: var(--score-current-bg); border: 1px solid var(--accent-border); box-shadow: inset 0 3px var(--accent-border); }
 .matchGamePage .playerCard[data-current='true'] .scoreName { color: var(--accent); }
 .scoreIdentity { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
 .scoreIdentity .scoreName { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.15; }
@@ -338,18 +384,18 @@ input[type='checkbox'] { accent-color: var(--cta); }
 .matchTurnEntry .entryScore { font-size: clamp(23px, 3.5vw, 42px); width: 100%; min-width: 0; text-align: center; }
 .entryModeToggle { display: flex; padding-inline: 2px; border-radius: 10px; background: var(--control); }
 .gameShell .entryModeToggle .btn { border-color: transparent; color: var(--muted); padding-inline: clamp(6px, 1vw, 14px); white-space: nowrap; }
-.gameShell .entryModeToggle .btn[aria-pressed='true'] { background: #363b35; border-color: #646b62; color: var(--text); }
+.gameShell .entryModeToggle .btn[aria-pressed='true'] { background: var(--scoring-toggle-bg); border-color: var(--scoring-toggle-border); color: var(--text); }
 .entryNote { color: var(--muted); font-size: 12px; }
 .entryNote.invalidScore { color: var(--bad); }
 .quickScores { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
 .quickScores .btn { padding: 4px 2px; background: var(--bg1); font-size: clamp(13px, 1.65vw, 20px); }
-.quickScore[data-band='mid'] { color: #9cbca8; }
+.quickScore[data-band='mid'] { color: var(--score-mid); }
 .quickScore[data-band='high'] { color: var(--accent); }
 .matchEntryActions { display: flex; gap: 5px; }
 .matchEntryActions .btn { flex: 1 1 0; min-width: 0; padding-inline: 4px; }
 .matchEntryActions .btn[aria-pressed='true'] { color: var(--accent); }
 @media (hover: hover) {
-  .gameShell .entryModeToggle .btn[aria-pressed='true']:not(:disabled):hover { background: #484f47; color: var(--text); border-color: #747d71; }
+  .gameShell .entryModeToggle .btn[aria-pressed='true']:not(:disabled):hover { background: var(--scoring-toggle-hover); color: var(--text); border-color: var(--scoring-toggle-hover-border); }
 }
 
 /* Horizontally scrollable tournament bracket */
