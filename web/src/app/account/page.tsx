@@ -1207,7 +1207,7 @@ export default function AccountPage() {
 function PracticeStats({ mode, stats }: { mode: PracticeMode; stats?: PracticeModeStats }) {
   if (!stats) return <p className="help sectionMuted">Practice stats are unavailable.</p>
   if (!stats.allTime.sessions) {
-    return <p className="help sectionMuted">No visits saved for this mode yet. <Link href="/create?mode=practice">Start a practice session</Link> to track your results.</p>
+    return <p className="help sectionMuted">No turns saved for this mode yet. <Link href="/create?mode=practice">Start a practice session</Link> to track your results.</p>
   }
 
   const targetPractice = mode === 'DOUBLES' || mode === 'TRIPLES'
@@ -1218,7 +1218,7 @@ function PracticeStats({ mode, stats }: { mode: PracticeMode; stats?: PracticeMo
     <PracticeStatTiles mode={mode} performance={{ totals: allTime, targets }} sessions={allTime.sessions} />
     <div className="col">
       <h3 className="sectionSubheading">Recent {resultLabel} (up to 10)</h3>
-      <p className="help sectionMuted">Includes unfinished results with confirmed visits.</p>
+      <p className="help sectionMuted">Includes unfinished results with confirmed turns.</p>
       <div className="nameList">{recent.map((result) => (
         <NameRow
           key={result.id}

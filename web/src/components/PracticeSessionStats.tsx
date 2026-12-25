@@ -26,8 +26,8 @@ export default function PracticeSessionStats({ mode, stats }: {
           <button type="button" className="btn iconButton" aria-label="Close session stats" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
         </div>
         <p className="help sectionMuted">{stats.totals.visits
-          ? 'Confirmed visits in this session.'
-          : 'Submit your first visit to see your session stats.'}</p>
+          ? 'Confirmed turns in this session.'
+          : 'Submit your first turn to see your session stats.'}</p>
         <PracticeStatTiles mode={mode} performance={stats} />
         {stats.legs?.length ? <div className="col">
           <h3 className="sectionSubheading">Stats by leg</h3>
@@ -39,7 +39,7 @@ export default function PracticeSessionStats({ mode, stats }: {
               <div className="scoringMenuBody">
                 <FactTiles facts={[
                   ['3-dart average', leg.threeDartAvg ?? '–'],
-                  ['Visits', leg.visits],
+                  ['Turns', leg.visits],
                   ['Darts thrown', leg.dartsThrown],
                   ['Highest visit', leg.highestVisit],
                   leg.completed ? ['Checkout', leg.finish ?? '–'] : ['Points left', leg.remaining],

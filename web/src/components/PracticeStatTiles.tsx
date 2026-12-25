@@ -18,7 +18,7 @@ export default function PracticeStatTiles({ mode, performance, sessions }: {
   if (mode === 'X01') facts.push(['Completed legs', totals.completed])
   if (mode === 'RANDOM_CHECKOUT') facts.push(['Completed checkouts', totals.completed])
   if (targetPractice && sessions !== undefined) facts.push(['Completed runs', totals.completed])
-  facts.push(['Visits', totals.visits], ['Darts thrown', totals.dartsThrown])
+  facts.push(['Turns', totals.visits], ['Darts thrown', totals.dartsThrown])
   if (targetPractice) {
     facts.push(['Targets hit', totals.targetHits], ['Hit rate', percent(totals.hitRate)])
   } else {
