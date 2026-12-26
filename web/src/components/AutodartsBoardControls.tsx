@@ -1,11 +1,14 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import { boardCommandMessages, boardErrorMessage } from '../../../src/integrations/autodarts-board-messages'
+import { commandLocalBoard } from '../../../src/integrations/autodarts-local'
 
 type BoardAction = 'start' | 'calibrate' | 'reset'
 
-export default function AutodartsBoardControls({ serverUrl, disabled = false, showHelp = true }: {
-  serverUrl: string
+export default function AutodartsBoardControls({ serverUrl, browserBoardUrl, disabled = false, showHelp = true }: {
+  serverUrl?: string
+  browserBoardUrl?: string
   disabled?: boolean
   showHelp?: boolean
 }) {
@@ -21,6 +24,13 @@ export default function AutodartsBoardControls({ serverUrl, disabled = false, sh
     try {
       const token = localStorage.getItem('dc_authToken')
       if (!token) throw new Error('Sign in to control your Autodarts board.')
+      if (browserBoardUrl) {
+        const outcome = await commandLocalBoard(new URL(browserBoardUrl), command).catch((error: unknown) => {
+          throw new Error(boardErrorMessage(error instanceof Error ? error.message : '', true))
+        })
+        setFeedback({ message: boardCommandMessages[outcome], error: false })
+        return
+      }
       const response = await fetch(`${serverUrl}/api/auth/autodarts-board/command`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

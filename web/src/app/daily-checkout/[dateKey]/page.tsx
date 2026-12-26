@@ -4,9 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
+import { getBrowserBoard } from '@/lib/autodarts-browser'
 import { dartLabel, toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-entry'
 import { visitCheckoutHint } from '@/lib/checkout'
 import { applyX01Turn } from '../../../../../src/game/x01'
+import { boardErrorMessage } from '../../../../../src/integrations/autodarts-board-messages'
 import type { AutodartsRoomState, Dart } from '@/lib/types'
 import DartKeypad from '@/components/DartKeypad'
 import AutodartsBoardControls from '@/components/AutodartsBoardControls'
@@ -43,7 +45,7 @@ type Turn = {
 }
 
 type Run = { turns: Turn[]; remaining: number | null }
-type BoardState = Pick<AutodartsRoomState, 'status' | 'lastError' | 'supportsBoardControls'>
+type BoardState = Pick<AutodartsRoomState, 'status' | 'lastError' | 'supportsBoardControls' | 'usesBrowserBoard'>
 type BoardCapture = { count: number; interruption: 'DISCONNECTED' | 'RESET' | null }
 type BoardUpdate = { captureId: string } & (
   | ({ type: 'STATE' } & BoardState)
@@ -78,6 +80,7 @@ export default function DailyCheckoutGamePage() {
   const [revision, setRevision] = useState(0)
   const [boardWatchRevision, setBoardWatchRevision] = useState(0)
   const [boardState, setBoardState] = useState<BoardState | null>(null)
+  const browserBoardUrl = boardState?.usesBrowserBoard ? getBrowserBoard()?.url : undefined
   const [boardVisit, setBoardVisit] = useState<number | 'SCORED' | 'INTERRUPTED' | null>(null)
   const boardCaptureRef = useRef<BoardCapture | null>(null)
   const watchBoardForRun = view?.dateKey === dateKey && remaining != null && remaining > 0
@@ -187,8 +190,8 @@ export default function DailyCheckoutGamePage() {
     function onUpdate(update: BoardUpdate) {
       if (update.captureId !== captureId || boardCaptureRef.current !== capture) return
       if (update.type === 'STATE') {
-        const { status, lastError, supportsBoardControls } = update
-        setBoardState({ status, lastError, supportsBoardControls })
+        const { status, lastError, supportsBoardControls, usesBrowserBoard } = update
+        setBoardState({ status, lastError, supportsBoardControls, usesBrowserBoard })
         if (status === 'ERROR' || status === 'DISCONNECTED') interruptVisit('DISCONNECTED')
         return
       }
@@ -223,18 +226,21 @@ export default function DailyCheckoutGamePage() {
 
     async function watchBoard() {
       const socketId = socket.id
-      const result = await socket.emitWithAck('dailyCheckout:autodartsWatch', { authToken, captureId })
+      const browserBoardUserId = getBrowserBoard()?.userId
+      const result = await socket.emitWithAck('dailyCheckout:autodartsWatch', { authToken, captureId, browserBoardUserId })
       if (boardCaptureRef.current !== capture || socket.id !== socketId || result?.ok) return
       setBoardState((previous) => ({
         status: 'ERROR',
         lastError: result?.message ?? 'Could not connect your Autodarts board.',
         supportsBoardControls: previous?.supportsBoardControls ?? false,
+        usesBrowserBoard: previous?.usesBrowserBoard ?? false,
       }))
     }
 
     function onDisconnect() {
       setBoardState((previous) => ({
         status: 'DISCONNECTED', lastError: null, supportsBoardControls: previous?.supportsBoardControls ?? false,
+        usesBrowserBoard: previous?.usesBrowserBoard ?? false,
       }))
       interruptVisit('DISCONNECTED')
     }
@@ -300,9 +306,11 @@ export default function DailyCheckoutGamePage() {
               ? boardVisit === 'SCORED' ? 'Darts removed. Visit scored.'
                 : boardVisit === 'INTERRUPTED' ? 'Board capture interrupted. Submit this visit manually if needed.'
                   : boardVisit ? `${boardVisit} of 3 darts captured. Review, then remove them to score.` : 'Autodarts connected'
-              : boardState.lastError ?? (boardState.status === 'CONNECTING' ? 'Connecting to Autodarts…' : 'Autodarts disconnected')}
+              : boardState.lastError ? (boardState.usesBrowserBoard ? boardErrorMessage(boardState.lastError, true) : boardState.lastError)
+                : boardState.status === 'CONNECTING' ? 'Connecting to Autodarts…' : 'Autodarts disconnected'}
           </div> : null}
-          {boardState?.supportsBoardControls ? <AutodartsBoardControls serverUrl={serverUrl} disabled={busy} showHelp={false} /> : null}
+          {boardState?.supportsBoardControls && (!boardState.usesBrowserBoard || browserBoardUrl) ?
+            <AutodartsBoardControls serverUrl={serverUrl} browserBoardUrl={browserBoardUrl} disabled={busy} showHelp={false} /> : null}
           <DartKeypad darts={darts} revision={revision} onDartChange={(index, dart) => {
             const draft = dartsRef.current.slice()
             draft[index] = dart

@@ -12,8 +12,9 @@ export default function AutodartsGuidePage() {
       </div>
 
       <div className="card" style={{ padding: 16 }}>
-        <div style={{ fontSize: 16, marginBottom: 8 }}>2) Save and test the board address</div>
-        <div className="help">Sign in and open <a href="/account#boards">Account → Boards</a>. Paste the Board Manager address and click <strong>Save board</strong>. If it needs approval, the host can approve it under <strong>Board requests</strong> while signed in on localhost or as a server admin. Click <strong>Check approval</strong>, then <strong>Test connection</strong>. Dartcounter itself needs to be able to reach the address.</div>
+        <div style={{ fontSize: 16, marginBottom: 8 }}>2) Connect your browser or the Dartcounter server</div>
+        <p className="help">Playing from different homes? Each player opens <a href="/account#boards">Account → Boards</a> in Chrome or Edge on their board’s Wi-Fi. Under <strong>Connect from this browser</strong>, paste the local address, click <strong>Save on this browser</strong>, then <strong>Test connection</strong>. Allow local network access if prompted. Keep the scoring page open while playing.</p>
+        <p className="help">If the Dartcounter server can already reach your board, you can use <strong>Connect from the Dartcounter server</strong> instead. The host may need to approve the address under <strong>Board requests</strong>.</p>
       </div>
 
       <div className="card" style={{ padding: 16 }}>

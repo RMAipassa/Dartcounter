@@ -5,6 +5,7 @@ import Link from 'next/link'
 import NameRow, { NameMark } from '@/components/NameRow'
 import { SectionPanel, SectionTabs } from '@/components/SectionTabs'
 import AutodartsBoardControls from '@/components/AutodartsBoardControls'
+import BrowserBoardSetup from '@/components/BrowserBoardSetup'
 import FactTiles from '@/components/FactTiles'
 import PracticeStatTiles, { practiceTargetLabel } from '@/components/PracticeStatTiles'
 import { getServerUrl } from '@/lib/config'
@@ -812,8 +813,9 @@ export default function AccountPage() {
       {!resetting ? <SectionTabs group="account" label="Account sections" tabs={tabs} active={currentSection} onChange={selectSection} /> : null}
 
       <SectionPanel group="account" id="boards" active={currentSection}>
+        {me ? <BrowserBoardSetup key={me.id} userId={me.id} /> : null}
         <section className="card sectionCard col">
-          <div className="row spread"><h2 className="sectionTitle">Your Autodarts board</h2><span className="pill">{boardStatus}</span></div>
+          <div className="row spread"><h2 className="sectionTitle">Connect from the Dartcounter server</h2><span className="pill">{boardStatus}</span></div>
           {me ? <>
             <label className="settingsField">Board Manager address
               <input
@@ -827,7 +829,7 @@ export default function AccountPage() {
                 placeholder="http://192.168.1.50:3180"
               />
             </label>
-            <p className="help sectionMuted">Paste the address from Autodarts Board Manager. Dartcounter uses it on your turn in matches, Practice, and Daily Checkout.</p>
+            <p className="help sectionMuted">Use this if the Dartcounter server can reach your board. A board saved on the scoring browser takes priority.</p>
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <button className="btn btnPrimary" disabled={busy || !autodartsBoardUrlInput.trim()} onClick={() => void configureLocalBoard('save')}>Save board</button>
               <button className="btn" disabled={busy || !me.autodartsBoardUrl || autodartsBoardUrlInput.trim() !== me.autodartsBoardUrl} onClick={() => void configureLocalBoard('test')}>Test connection</button>

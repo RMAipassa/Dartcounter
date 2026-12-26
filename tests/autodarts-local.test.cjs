@@ -13,6 +13,7 @@ const { io } = createRequire(path.join(root, 'web', 'package.json'))('socket.io-
 
 test('captures real-board visits through an external bridge', { timeout: 15_000 }, (t) => exerciseBoard(t, 'bridge'))
 test('a player links a board and uses it in matches, practice, and Daily Checkout', { timeout: 35_000 }, (t) => exerciseBoard(t, 'settings'))
+test('browser boards only score for the authenticated controller with the current capture', { timeout: 20_000 }, exerciseBrowserBoards)
 
 test('doubles practice still requires double bull after reaching it', () => {
   const { applyPracticeTurn } = require('../dist/game/practice.js')
@@ -25,6 +26,138 @@ test('doubles practice still requires double bull after reaching it', () => {
   assert.equal(apply(25, { segment: 25, multiplier: 1 }).didCheckout, false)
   assert.equal(apply(25, { segment: 25, multiplier: 2 }).didCheckout, true)
 })
+
+async function exerciseBrowserBoards(t) {
+  const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-browser-boards-'))
+  const sockets = []
+  const server = spawn(process.execPath, [path.join(root, 'dist', 'server.js')], {
+    cwd,
+    env: { ...process.env, PORT: '0', ENABLE_NEXT: 'false', SMTP_HOST: '', AUTODARTS_ENABLED: 'true', AUTODARTS_MODE: 'MOCK' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  t.after(async () => {
+    for (const socket of sockets) socket.close()
+    if (server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, 'exit')
+      server.kill()
+      await exited
+    }
+    await rm(cwd, { recursive: true, force: true })
+  })
+
+  let url
+  let output = ''
+  for await (const chunk of server.stdout.iterator({ destroyOnReturn: false })) {
+    output += chunk
+    const port = output.match(/listening on :(\d+)/)?.[1]
+    if (port) {
+      url = `http://127.0.0.1:${port}`
+      break
+    }
+  }
+  assert.ok(url, 'server started')
+
+  async function player(name) {
+    const response = await fetch(`${url}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: `${name}@example.test`, password: 'autodarts-browser-test', displayName: name }),
+    })
+    const account = await response.json()
+    assert.ok(account.ok)
+    const socket = io(url, { transports: ['websocket'], reconnection: false })
+    sockets.push(socket)
+    await once(socket, 'connect', { signal: AbortSignal.timeout(3000) })
+    return { socket, identity: { name, authToken: account.token, browserBoardUserId: account.user.id } }
+  }
+
+  async function emit(socket, event, payload) {
+    const result = await socket.timeout(3000).emitWithAck(event, payload)
+    assert.equal(result?.ok, true, `${event}: ${result?.message}`)
+    return result
+  }
+
+  async function snapshotWhere(socket, predicate) {
+    for await (const [snapshot] of on(socket, 'room:snapshot', { signal: AbortSignal.timeout(4000) })) {
+      if (predicate(snapshot)) return snapshot
+    }
+  }
+
+  async function connectCapture(player, started) {
+    const [watch] = await started
+    assert.equal(watch.userId, player.identity.browserBoardUserId)
+    player.socket.emit('autodarts:browserStatus', { captureId: watch.captureId, status: 'CONNECTED' })
+    return watch.captureId
+  }
+
+  const first = await player('First')
+  const second = await player('Second')
+  const { code, hostSecret, playerId } = await emit(first.socket, 'room:create', {
+    ...first.identity,
+    settings: { gameType: 'X01', startScore: 301, legsToWin: 1, setsEnabled: false, setsToWin: 0, doubleOut: true, doubleIn: false, masterOut: false },
+  })
+  await emit(first.socket, 'room:join', { ...first.identity, code, hostSecret })
+  const { playerId: secondPlayerId } = await emit(second.socket, 'room:join', { ...second.identity, code })
+
+  const firstWatch = once(first.socket, 'autodarts:browserWatch', { signal: AbortSignal.timeout(3000) })
+  const firstConnected = snapshotWhere(first.socket, (s) => s.room.autodartsActiveUserId === first.identity.browserBoardUserId && s.room.autodarts.status === 'CONNECTED')
+  await emit(first.socket, 'lobby:startGame', { hostSecret, startingPlayerIndex: 0 })
+  const firstCapture = await connectCapture(first, firstWatch)
+  assert.equal((await firstConnected).room.autodarts.usesBrowserBoard, true)
+
+  // Neither another player's socket nor a malformed dart may add to this turn.
+  second.socket.emit('autodarts:browserInput', { captureId: firstCapture, input: { segment: 20, multiplier: 3 } })
+  await emit(second.socket, 'rooms:listPublic')
+  first.socket.emit('autodarts:browserInput', { captureId: firstCapture, input: { segment: 24, multiplier: 3 } })
+  const firstVisit = snapshotWhere(first.socket, (s) => s.room.autodartsPending?.boardCleared)
+  const firstDart = { segment: 20, multiplier: 1 }
+  first.socket.emit('autodarts:browserInput', { captureId: firstCapture, input: firstDart })
+  first.socket.emit('autodarts:browserInput', { captureId: firstCapture, input: 'TAKEOUT' })
+  const firstPending = (await firstVisit).room.autodartsPending
+  assert.equal(firstPending.playerId, playerId)
+  assert.deepEqual(firstPending.darts, [firstDart])
+
+  const firstStop = once(first.socket, 'autodarts:browserStop', { signal: AbortSignal.timeout(3000) })
+  const secondWatch = once(second.socket, 'autodarts:browserWatch', { signal: AbortSignal.timeout(3000) })
+  await emit(first.socket, 'game:submitTurn', { darts: firstPending.darts, autodarts: { captureId: firstPending.id, onTakeout: true } })
+  assert.equal((await firstStop)[0].captureId, firstCapture)
+  const secondCapture = await connectCapture(second, secondWatch)
+
+  const secondVisit = snapshotWhere(second.socket, (s) => s.room.autodartsPending?.boardCleared)
+  const secondDart = { segment: 8, multiplier: 2 }
+  second.socket.emit('autodarts:browserInput', { captureId: secondCapture, input: secondDart })
+  second.socket.emit('autodarts:browserInput', { captureId: secondCapture, input: 'TAKEOUT' })
+  const secondPending = (await secondVisit).room.autodartsPending
+  assert.equal(secondPending.playerId, secondPlayerId)
+  assert.deepEqual(secondPending.darts, [secondDart])
+
+  const nextWatch = once(first.socket, 'autodarts:browserWatch', { signal: AbortSignal.timeout(3000) })
+  await emit(second.socket, 'game:submitTurn', { darts: secondPending.darts, autodarts: { captureId: secondPending.id, onTakeout: true } })
+  const nextCapture = await connectCapture(first, nextWatch)
+  assert.notEqual(nextCapture, firstCapture)
+  first.socket.emit('autodarts:browserInput', { captureId: firstCapture, input: firstDart })
+  const nextVisit = snapshotWhere(first.socket, (s) => s.room.autodartsPending?.boardCleared)
+  first.socket.emit('autodarts:browserInput', { captureId: nextCapture, input: secondDart })
+  first.socket.emit('autodarts:browserInput', { captureId: nextCapture, input: 'TAKEOUT' })
+  const resumed = await nextVisit
+  assert.deepEqual(resumed.match.leg.players.map((p) => p.remaining), [281, 285])
+  assert.deepEqual(resumed.room.autodartsPending.darts, [secondDart])
+
+  const released = snapshotWhere(first.socket, (s) => s.room.autodarts.status === 'DISCONNECTED')
+  first.socket.emit('autodarts:browserRelease', code)
+  assert.equal((await released).room.autodartsPending, null)
+
+  const dailyWatch = once(first.socket, 'autodarts:browserWatch', { signal: AbortSignal.timeout(3000) })
+  await emit(first.socket, 'dailyCheckout:autodartsWatch', { ...first.identity, captureId: 'browser-daily' })
+  const dailyCapture = await connectCapture(first, dailyWatch)
+  const dartReceived = (async () => {
+    for await (const [update] of on(first.socket, 'dailyCheckout:autodartsUpdate', { signal: AbortSignal.timeout(3000) })) {
+      if (update.type === 'DART') return update
+    }
+  })()
+  first.socket.emit('autodarts:browserInput', { captureId: dailyCapture, input: firstDart })
+  assert.deepEqual(await dartReceived, { captureId: 'browser-daily', type: 'DART', dart: firstDart })
+}
 
 async function exerciseBoard(t, source) {
   const cwd = await mkdtemp(path.join(process.env.DARTCOUNTER_TEST_TMPDIR || os.tmpdir(), 'dartcounter-autodarts-'))

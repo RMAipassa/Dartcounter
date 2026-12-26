@@ -12,6 +12,8 @@ import { dartLabel, toEditorDarts, visitDarts, type DartSlot } from '@/lib/dart-
 import { applyMatchTurn } from '../../../../../../src/game/turn'
 import DartKeypad from '@/components/DartKeypad'
 import AutodartsBoardControls from '@/components/AutodartsBoardControls'
+import { getBrowserBoard } from '@/lib/autodarts-browser'
+import { boardErrorMessage } from '../../../../../../src/integrations/autodarts-board-messages'
 import PracticeSessionStats from '@/components/PracticeSessionStats'
 import { ScoringHeader, ScoringMenu, ScoringMenuContext, ScoringMenuSection } from '@/components/ScoringScreen'
 import Icon from '@/components/Icon'
@@ -199,7 +201,7 @@ export default function GamePage() {
       void enqueueCalloutPlayback(() => playTurnCallout(evt, voiceLang, activeCalloutAudioRef, missingCalloutAudioRef))
     })
 
-    const stop = subscribeToRoom(socket, code, (connected) => setSocketId(connected ? socket.id : undefined), setToast)
+    const stop = subscribeToRoom(socket, code, (connected) => setSocketId(connected ? socket.id : undefined), setToast, true)
 
     return () => {
       mounted = false
@@ -243,7 +245,10 @@ export default function GamePage() {
     : null
   const scoringClient = snap?.clients.find((client) => client.socketId === socketId)
   const isHost = Boolean(scoringClient?.isHost)
-  const showBoardControls = autodarts?.supportsBoardControls && autodartsActiveUserId && scoringClient?.userId === autodartsActiveUserId
+  const browserBoard = autodarts?.usesBrowserBoard ? getBrowserBoard() : null
+  const browserBoardUrl = browserBoard?.userId === autodartsActiveUserId ? browserBoard?.url : undefined
+  const showBoardControls = autodarts?.supportsBoardControls && autodartsActiveUserId && scoringClient?.userId === autodartsActiveUserId &&
+    (!autodarts.usesBrowserBoard || (Boolean(browserBoardUrl) && Boolean(currentPlayer && controls(currentPlayer.id))))
   function controls(playerId: string) {
     return Boolean(socketId && snap?.controllerSocketIdByPlayerId?.[playerId] === socketId)
   }
@@ -261,7 +266,8 @@ export default function GamePage() {
     autodarts?.status === 'CONNECTED' &&
     autodartsBuffer.length > 0 &&
     autodartsBufferPlayerId === currentPlayer?.id
-  const boardStatus = autodarts?.status !== 'CONNECTED' ? null
+  const browserBoardProblem = autodarts?.usesBrowserBoard && autodarts.lastError ? boardErrorMessage(autodarts.lastError, true) : null
+  const boardStatus = autodarts?.status !== 'CONNECTED' ? browserBoardProblem
     : pendingCapture?.boardCleared ? 'Darts removed'
     : autodartsBufferReason === 'RESET' ? 'Board capture cleared. Score this visit manually if needed.'
     : autodartsControllingTurn ? 'Review your darts, then remove them to score.' : 'Autodarts connected'
@@ -704,7 +710,9 @@ export default function GamePage() {
           </div>
         ) : null}
 
-        {autodarts?.lastError ? <div className="help" style={{ color: 'var(--bad)', marginTop: 8 }}>Error: {autodarts.lastError}</div> : null}
+        {autodarts?.lastError ? <div className="help" role="status" style={{ color: 'var(--bad)', marginTop: 8 }}>
+          {browserBoardProblem ?? `Error: ${autodarts.lastError}`}
+        </div> : null}
 
         {voiceHelpOpen ? (
           <div className="col" style={{ marginTop: 8 }}>
@@ -766,7 +774,7 @@ export default function GamePage() {
           revision={entryRevision}
           name={currentPlayer?.name ?? 'Enter visit'} remaining={isX01 && currentLegPlayer?.isIn ? currentLegPlayer.remaining : null}
           boardStatus={boardStatus}
-          boardControls={showBoardControls ? <AutodartsBoardControls serverUrl={serverUrl} disabled={submitting} showHelp={false} /> : null}
+           boardControls={showBoardControls ? <AutodartsBoardControls serverUrl={serverUrl} browserBoardUrl={browserBoardUrl} disabled={submitting} showHelp={false} /> : null}
           canUndo={Boolean(leg?.turns.length || match?.currentLegIndex)}
           canEdit={canEditNow} canSubmit={canSubmitNow} submitting={submitting}
           onSubmit={(points) => void submitTurn(points === undefined ? undefined : { mode: 'TOTAL', total: points })} /> : null}

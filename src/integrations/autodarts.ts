@@ -16,6 +16,7 @@ export type AutodartsRoomState = {
   lastEventAt: number | null
   lastError: string | null
   supportsBoardControls: boolean
+  usesBrowserBoard: boolean
 }
 
 export type AutodartsDartEvent = {
@@ -32,14 +33,14 @@ type StateEvent = {
 }
 
 type AdapterStatus = 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR'
-type AdapterInput = Dart | 'TAKEOUT' | 'RESET'
+export type AdapterInput = Dart | 'TAKEOUT' | 'RESET'
 
-type AdapterStatusPayload = {
+export type AdapterStatusPayload = {
   status: AdapterStatus
   error?: string
 }
 
-type AutodartsAdapter = {
+export type AutodartsAdapter = {
   connect: (args: { deviceId: string }) => Promise<void>
   disconnect: () => Promise<void>
   onStatus: (cb: (payload: AdapterStatusPayload) => void) => () => void
@@ -88,6 +89,7 @@ type RoomBinding = {
   roomCode: string
   deviceId: string
   localBoardUrl?: string
+  usesBrowserBoard: boolean
   runtimeMode: AutodartsRuntimeMode
   status: AutodartsConnectionStatus
   mockMode: AutodartsMockMode
@@ -513,6 +515,7 @@ export class AutodartsService extends EventEmitter {
     roomCode: string
     deviceId: string
     localBoardUrl?: string
+    browserAdapter?: AutodartsAdapter
     runtimeMode?: AutodartsRuntimeMode
     mockMode?: AutodartsMockMode
     realAuth?: {
@@ -533,6 +536,7 @@ export class AutodartsService extends EventEmitter {
       roomCode: args.roomCode,
       deviceId,
       localBoardUrl: args.localBoardUrl,
+      usesBrowserBoard: Boolean(args.browserAdapter),
       runtimeMode,
       status: 'CONNECTING',
       mockMode: args.mockMode ?? 'MANUAL',
@@ -544,7 +548,7 @@ export class AutodartsService extends EventEmitter {
       offInput: null,
     }
 
-    const adapter =
+    const adapter = args.browserAdapter ?? (
       runtimeMode === 'MOCK'
         ? new MockAutodartsAdapter({
             enabled: this.enabled,
@@ -564,7 +568,7 @@ export class AutodartsService extends EventEmitter {
             password: args.realAuth?.password ?? this.realOptions?.password,
             apiBase: args.realAuth?.apiBase ?? this.realOptions?.apiBase,
             wsBase: args.realAuth?.wsBase ?? this.realOptions?.wsBase,
-          })
+          }))
 
     binding.adapter = adapter
     binding.offStatus = adapter.onStatus((payload) => {
@@ -660,6 +664,7 @@ export class AutodartsService extends EventEmitter {
         lastEventAt: null,
         lastError: null,
         supportsBoardControls: false,
+        usesBrowserBoard: false,
       }
     }
 
@@ -672,13 +677,15 @@ export class AutodartsService extends EventEmitter {
       lastConnectedAt: binding.lastConnectedAt,
       lastEventAt: binding.lastEventAt,
       lastError: binding.lastError,
-      supportsBoardControls: this.enabled && Boolean(binding.localBoardUrl),
+      supportsBoardControls: this.enabled && (Boolean(binding.localBoardUrl) || binding.usesBrowserBoard),
+      usesBrowserBoard: binding.usesBrowserBoard,
     }
   }
 
-  public isBoundToBoard(roomCode: string, deviceId: string, localBoardUrl?: string): boolean {
+  public isBoundToBoard(roomCode: string, deviceId: string, localBoardUrl?: string, usesBrowserBoard = false): boolean {
     const binding = this.bindings.get(roomCode)
-    return !!binding && binding.status !== 'DISCONNECTED' && binding.deviceId === deviceId && binding.localBoardUrl === localBoardUrl
+    return !!binding && binding.status !== 'DISCONNECTED' && binding.deviceId === deviceId &&
+      binding.localBoardUrl === localBoardUrl && binding.usesBrowserBoard === usesBrowserBoard
   }
 
   public emitMockDart(roomCode: string, dart: Dart, source: AutodartsDartEvent['source'] = 'MOCK_MANUAL'): AutodartsDartEvent {

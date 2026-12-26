@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type { Dart } from '../game/types'
 
@@ -11,7 +10,7 @@ const boardCommandPaths = {
 }
 type BoardState = Awaited<ReturnType<typeof readBoardState>>
 type CalibrationOutcome = 'READY' | 'READY_UNCONFIRMED' | 'DETECTION_STOPPED' | 'FINISHED'
-type BoardCommandOutcome = CalibrationOutcome | 'STARTED' | 'ALREADY_RUNNING' | 'RESET'
+export type BoardCommandOutcome = CalibrationOutcome | 'STARTED' | 'ALREADY_RUNNING' | 'RESET'
 const activeBoardCommands = new Set<string>()
 const boardWatchers = new Map<string, Set<(state: BoardState | null) => void>>()
 
@@ -39,10 +38,17 @@ function boardMarker(value?: string | null): string {
   return value?.toLowerCase().replace(/[\s_-]/g, '') ?? ''
 }
 
-async function readBoardState(stateUrl: URL, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(2500)
-  const response = await fetch(stateUrl, {
-    redirect: 'error',
+function boardRequest(url: URL, init: RequestInit) {
+  const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' || url.hostname.startsWith('127.')
+  const options = { ...init, redirect: 'error' as const, credentials: 'omit' as const }
+  // Chromium uses this hint when requesting permission for a local HTTP device from HTTPS.
+  return fetch(url, { ...options, targetAddressSpace: loopback ? 'loopback' : 'local' } as RequestInit)
+}
+
+async function readBoardState(stateUrl: URL, signal?: AbortSignal, timeoutMs = 2500) {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const response = await boardRequest(stateUrl, {
+    cache: 'no-store',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }).catch(() => { throw new Error('BRIDGE_BOARD_UNREACHABLE') })
   if (!response.ok) throw new Error('BRIDGE_BOARD_STATE_UNAVAILABLE')
@@ -60,8 +66,8 @@ async function readBoardState(stateUrl: URL, signal?: AbortSignal) {
   return { event, status, running: state.running, calibrating, maintenance, throws }
 }
 
-async function readCaptureState(stateUrl: URL, signal?: AbortSignal) {
-  const state = await readBoardState(stateUrl, signal)
+async function readCaptureState(stateUrl: URL, signal?: AbortSignal, timeoutMs?: number) {
+  const state = await readBoardState(stateUrl, signal, timeoutMs)
   if (state.running && !state.throws && !state.maintenance &&
       state.event !== 'takeoutfinished' && state.status !== 'takeoutinprogress') {
     throw new Error('BRIDGE_BOARD_INVALID_STATE')
@@ -69,8 +75,8 @@ async function readCaptureState(stateUrl: URL, signal?: AbortSignal) {
   return { ...state, throws: state.throws ?? [] }
 }
 
-export async function testLocalBoard(boardUrl: URL): Promise<void> {
-  const state = await readCaptureState(new URL('/api/state', boardUrl))
+export async function testLocalBoard(boardUrl: URL, timeoutMs?: number): Promise<void> {
+  const state = await readCaptureState(new URL('/api/state', boardUrl), undefined, timeoutMs)
   if (!state.running) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
 }
 
@@ -108,7 +114,7 @@ async function observeCalibration(stateUrl: URL, before: BoardState, signal: Abo
       if (sawCalibration && readyToThrow(state)) return { state, outcome: 'READY' }
     }
 
-    await delay(500, undefined, { signal }).catch(() => undefined)
+    if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, 500))
   }
 
   return { state, outcome: state && readyToThrow(state) ? 'READY_UNCONFIRMED' : 'UNCONFIRMED' }
@@ -119,7 +125,7 @@ async function waitForBoardState(stateUrl: URL, timeoutMs: number, matches: (sta
   while (!timeout.aborted) {
     const state = await readBoardState(stateUrl, timeout).catch(() => null)
     if (state && matches(state)) return state
-    await delay(500, undefined, { signal: timeout }).catch(() => undefined)
+    if (!timeout.aborted) await new Promise((resolve) => setTimeout(resolve, 500))
   }
   return null
 }
@@ -132,7 +138,7 @@ export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boar
   let stateAfterCommand: BoardState | null = null
   const calibrationWatch = new AbortController()
   try {
-    // Board settings are approved separately; check that the saved address still responds as Board Manager.
+    // Verify that the saved address still responds as Board Manager before sending a command.
     const stateUrl = new URL('/api/state', boardUrl)
     const state = await readBoardState(stateUrl)
     if (state.calibrating) throw new Error('BOARD_COMMAND_BUSY')
@@ -140,9 +146,8 @@ export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boar
 
     boardMayHaveChanged = true
     const command = boardCommandPaths[action]
-    const request = fetch(new URL(command.path, boardUrl), {
+    const request = boardRequest(new URL(command.path, boardUrl), {
       method: command.method,
-      redirect: 'error',
       signal: AbortSignal.timeout(action === 'calibrate' ? 60_000 : 10_000),
     })
     // Some releases finish calibration before replying to the POST.
@@ -217,7 +222,7 @@ export async function watchLocalBoard(
   let resumeOn: 'EMPTY_BOARD' | 'NEXT_THROW' | null = throwsSeen > 0 ? 'EMPTY_BOARD' : null
   let capturedDart = false
   let resetRevision = 0
-  let timer: NodeJS.Timeout
+  let timer: ReturnType<typeof setTimeout>
   const watchers = boardWatchers.get(origin) ?? new Set<(state: BoardState | null) => void>()
   watchers.add(onBoardCommand)
   boardWatchers.set(origin, watchers)

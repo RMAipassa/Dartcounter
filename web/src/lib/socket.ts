@@ -1,4 +1,5 @@
 import { io, type Socket } from 'socket.io-client'
+import { attachBrowserBoard } from './autodarts-browser'
 
 type AckedSocket = Socket & {
   emitWithAck: (event: string, payload?: any, timeoutMs?: number) => Promise<any>
@@ -35,6 +36,7 @@ export function getSocket(url: string): AckedSocket {
     transports: ['websocket'],
     autoConnect: true,
   }) as AckedSocket
+  attachBrowserBoard(s)
 
   s.emitWithAck = (event: string, payload?: any, timeoutMs = 6000) => {
     return new Promise((resolve) => {

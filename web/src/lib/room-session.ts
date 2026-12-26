@@ -1,4 +1,5 @@
 import { getSocket } from './socket'
+import { getBrowserBoard } from './autodarts-browser'
 import type { RoomSnapshot } from './types'
 
 export function hostSecretForRoom(code: string): string | null {
@@ -56,8 +57,10 @@ export function subscribeToRoom(
   code: string,
   onConnection: (connected: boolean) => void,
   onJoinError: (message: string) => void,
+  useBrowserBoard = false,
 ) {
   let active = true
+  const browserBoardUserId = useBrowserBoard ? getBrowserBoard()?.userId : undefined
 
   async function join() {
     const id = socket.id
@@ -65,7 +68,7 @@ export function subscribeToRoom(
     const name = (authToken && localStorage.getItem('dc_authDisplayName')) || localStorage.getItem(`dc_roomName_${code}`) || localStorage.getItem('dc_name') || 'Guest'
     const role = localStorage.getItem(`dc_roomRole_${code}`)
     const res = await socket.emitWithAck('room:join', {
-      code, name, hostSecret: hostSecretForRoom(code) ?? undefined, authToken, asSpectator: role === 'SPECTATOR', deviceKey: roomDeviceKey(),
+      code, name, hostSecret: hostSecretForRoom(code) ?? undefined, authToken, asSpectator: role === 'SPECTATOR', deviceKey: roomDeviceKey(), browserBoardUserId,
     })
     if (!active || socket.id !== id || !socket.connected) return
     if (res?.ok) {
@@ -86,5 +89,6 @@ export function subscribeToRoom(
     active = false
     socket.off('connect', join)
     socket.off('disconnect', onDisconnect)
+    if (browserBoardUserId && socket.connected) socket.emit('autodarts:browserRelease', code)
   }
 }

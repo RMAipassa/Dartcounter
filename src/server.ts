@@ -74,6 +74,8 @@ import { computeAroundLegSnapshot, validateAroundSettings } from './game/around'
 import { computePracticeLegSnapshot, validatePracticeSettings } from './game/practice'
 import { AutodartsService, type AutodartsDartEvent, type AutodartsRoomState, type AutodartsRuntimeMode } from './integrations/autodarts'
 import { commandLocalBoard, testLocalBoard } from './integrations/autodarts-local'
+import { boardCommandMessages, boardErrorMessage } from './integrations/autodarts-board-messages'
+import { BrowserAutodartsAdapter } from './integrations/autodarts-browser'
 import { computeMatchSnapshot, totalTurnsInMatch, validateX01Settings } from './game/x01'
 import { applyMatchTurn } from './game/turn'
 import { computePlayerStats } from './game/stats'
@@ -902,32 +904,11 @@ app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command']
     }
 
     const outcome = await commandLocalBoard(boardUrl, action)
-    const messages = {
-      STARTED: 'Board detection started. Ready to throw.',
-      ALREADY_RUNNING: 'Board detection is already running.',
-      RESET: 'Detection reset. Score any remaining draft manually if needed.',
-      READY: 'Calibration finished. Ready to throw.',
-      READY_UNCONFIRMED: 'Board is ready to throw. Dartcounter could not confirm a new calibration.',
-      DETECTION_STOPPED: 'Calibration finished. Use Start board before throwing.',
-      FINISHED: 'Calibration finished. Check that the board is ready before throwing.',
-    }
-    res.json({ ok: true, message: messages[outcome] })
+    res.json({ ok: true, message: boardCommandMessages[outcome] })
   } catch (error) {
     const reason = error instanceof Error ? error.message : ''
-    const messages: Record<string, string> = {
-      BOARD_COMMAND_BUSY: 'The board is already processing a command. Wait until it is ready.',
-      BOARD_COMMAND_UNCONFIRMED: 'Board Manager did not confirm the command. Check the board before trying again.',
-      BOARD_COMMAND_UNSUPPORTED: 'This version of Board Manager does not support that command.',
-      BOARD_COMMAND_REJECTED: 'Board Manager rejected the command. Check the board and try again.',
-      BOARD_CALIBRATION_FAILED: 'Board Manager reported that calibration failed. Check the cameras and lighting in Board Manager, then try again.',
-      BOARD_CALIBRATION_UNCONFIRMED: 'Dartcounter could not confirm calibration finished. Check Board Manager before throwing.',
-      BOARD_RESET_UNCONFIRMED: 'Board Manager accepted the reset, but Dartcounter could not confirm the board is ready. Remove any darts and check Board Manager.',
-      BOARD_START_UNCONFIRMED: 'Board Manager accepted the start command, but Dartcounter could not confirm detection is running. Check Board Manager before throwing.',
-      BRIDGE_BOARD_DETECTION_STOPPED: 'Board Manager is reachable. Start detection in Autodarts and try again.',
-      BRIDGE_BOARD_UNREACHABLE: 'Dartcounter could not reach Board Manager. Check the address and that the board is on a network the server can reach.',
-    }
     res.status(reason === 'BOARD_COMMAND_BUSY' ? 409 : 502).json({
-      ok: false, message: messages[reason] ?? 'No Autodarts board state was returned. Check that the address opens Board Manager.',
+      ok: false, message: boardErrorMessage(reason),
     })
   }
 })
@@ -1523,6 +1504,7 @@ const dartSchema: z.ZodType<Dart> = z.object({
 })
 
 const deviceKeySchema = z.string().regex(/^[a-f0-9]{64}$/).optional()
+const browserBoardUserIdSchema = z.string().min(1).max(64).optional()
 
 const joinSchema = z.object({
   code: z.string().trim().min(1).max(16).optional(),
@@ -1531,6 +1513,7 @@ const joinSchema = z.object({
   authToken: z.string().trim().min(1).max(256).optional(),
   asSpectator: z.boolean().optional(),
   deviceKey: deviceKeySchema,
+  browserBoardUserId: browserBoardUserIdSchema,
 })
 
 const createSchema = z.object({
@@ -1602,12 +1585,15 @@ const autodartsMockDartSchema = z.object({
 })
 
 const dailyBoardCaptureSchema = z.object({ captureId: z.string().min(1).max(64) })
-const watchDailyBoardSchema = dailyBoardCaptureSchema.extend({ authToken: z.string().min(1).max(256) })
+const watchDailyBoardSchema = dailyBoardCaptureSchema.extend({
+  authToken: z.string().min(1).max(256),
+  browserBoardUserId: browserBoardUserIdSchema,
+})
 const dailyBoardScopePrefix = 'daily-checkout:'
 
 type DailyBoardCapture = { captureId: string; userId: string }
 type DailyBoardUpdate =
-  | ({ type: 'STATE' } & Pick<AutodartsRoomState, 'status' | 'lastError' | 'supportsBoardControls'>)
+  | ({ type: 'STATE' } & Pick<AutodartsRoomState, 'status' | 'lastError' | 'supportsBoardControls' | 'usesBrowserBoard'>)
   | { type: 'DART'; dart: Dart }
   | { type: 'TAKEOUT' | 'RESET' }
 
@@ -1910,7 +1896,8 @@ function emitSnapshot(code: string) {
         currentPlayerId,
         currentPlayerName,
         currentPlayerUserId,
-        missingPersonalDevice: Boolean(currentPlayerUserId) && !currentPlayerUser?.autodartsBoardUrl && !currentPlayerUser?.autodartsDeviceId?.trim(),
+        missingPersonalDevice: Boolean(currentPlayerUserId) && !autodartsState.usesBrowserBoard &&
+          !currentPlayerUser?.autodartsBoardUrl && !currentPlayerUser?.autodartsDeviceId?.trim(),
         boundUserId: room.autodartsBoundUserId,
         boundDeviceId: autodartsState.deviceId,
         runtimeMode: autodartsState.runtimeMode,
@@ -1942,25 +1929,32 @@ function syncUserAutodartsBindings(userId: string): void {
   for (const socket of io.sockets.sockets.values()) {
     const capture = socket.data.dailyBoardCapture as DailyBoardCapture | undefined
     if (capture?.userId !== userId) continue
-    const board = getPersonalAutodartsBoard(userId)
+    const board = getPersonalAutodartsBoard(userId, socket.data.browserBoardUserId === userId ? socket : undefined)
     const scope = `${dailyBoardScopePrefix}${socket.id}`
     if (!board) autodarts.unbindRoom(scope)
-    else if (!autodarts.isBoundToBoard(scope, board.deviceId, board.localBoardUrl)) {
+    else if (!autodarts.isBoundToBoard(scope, board.deviceId, board.localBoardUrl, Boolean(board.browserSocket))) {
       bindPersonalAutodartsBoard(scope, userId, board)
     }
   }
 }
 
-function getPersonalAutodartsBoard(userId: string) {
+type PersonalAutodartsBoard = { deviceId: string; localBoardUrl?: string; browserSocket?: Socket }
+
+function getPersonalAutodartsBoard(userId: string, browserSocket?: Socket): PersonalAutodartsBoard | null {
+  if (autodarts.isEnabled() && browserSocket?.connected) {
+    return { deviceId: `browser-board:${browserSocket.id}`, browserSocket }
+  }
   const user = getUserById(userId)
   const localBoardUrl = user?.autodartsBoardUrl ?? undefined
   const deviceId = localBoardUrl ? 'local-board' : user?.autodartsDeviceId?.trim()
   return deviceId ? { deviceId, localBoardUrl } : null
 }
 
-function bindPersonalAutodartsBoard(roomCode: string, userId: string, board: { deviceId: string; localBoardUrl?: string }): void {
-  const creds = board.localBoardUrl ? undefined : getUserAutodartsCredentials(userId) ?? undefined
-  autodarts.bindRoom({ roomCode, ...board, runtimeMode: 'REAL', realAuth: creds })
+function bindPersonalAutodartsBoard(roomCode: string, userId: string, board: PersonalAutodartsBoard): void {
+  const { deviceId, localBoardUrl, browserSocket } = board
+  const browserAdapter = browserSocket ? new BrowserAutodartsAdapter(browserSocket, userId) : undefined
+  const realAuth = localBoardUrl || browserAdapter ? undefined : getUserAutodartsCredentials(userId) ?? undefined
+  autodarts.bindRoom({ roomCode, deviceId, localBoardUrl, browserAdapter, runtimeMode: 'REAL', realAuth })
 }
 
 function emitDailyBoardUpdate(scope: string, update: DailyBoardUpdate): boolean {
@@ -2001,7 +1995,9 @@ function syncRoomAutodartsBinding(roomCode: string): void {
   }
 
   const userId = room.playerUserIdByPlayerId[currentPlayerId]
-  const board = userId ? getPersonalAutodartsBoard(userId) : null
+  const controller = io.sockets.sockets.get(room.controllerSocketIdByPlayerId[currentPlayerId])
+  const browserSocket = controller?.data.browserBoardUserId === userId ? controller : undefined
+  const board = userId ? getPersonalAutodartsBoard(userId, browserSocket) : null
 
   if (!userId || !board) {
     room.autodartsBoundUserId = null
@@ -2009,7 +2005,8 @@ function syncRoomAutodartsBinding(roomCode: string): void {
     return
   }
 
-  if (room.autodartsBoundUserId === userId && autodarts.isBoundToBoard(roomCode, board.deviceId, board.localBoardUrl)) {
+  if (room.autodartsBoundUserId === userId &&
+      autodarts.isBoundToBoard(roomCode, board.deviceId, board.localBoardUrl, Boolean(board.browserSocket))) {
     return
   }
 
@@ -2243,8 +2240,8 @@ function applyAutodartsDart(event: AutodartsDartEvent): {
 }
 
 autodarts.on('state', ({ roomCode }: { roomCode: string }) => {
-  const { status, lastError, supportsBoardControls } = autodarts.getRoomState(roomCode)
-  if (emitDailyBoardUpdate(roomCode, { type: 'STATE', status, lastError, supportsBoardControls })) return
+  const { status, lastError, supportsBoardControls, usesBrowserBoard } = autodarts.getRoomState(roomCode)
+  if (emitDailyBoardUpdate(roomCode, { type: 'STATE', status, lastError, supportsBoardControls, usesBrowserBoard })) return
   try {
     getRoom(roomCode)
     if (status !== 'CONNECTED') {
@@ -2400,6 +2397,7 @@ io.on('connection', (socket) => {
   const dailyBoardScope = `${dailyBoardScopePrefix}${socket.id}`
 
   function stopDailyBoard() {
+    if (socket.data.dailyBoardCapture) delete socket.data.browserBoardUserId
     delete socket.data.dailyBoardCapture
     autodarts.unbindRoom(dailyBoardScope)
   }
@@ -2445,13 +2443,17 @@ io.on('connection', (socket) => {
     try {
       const room = getRoom(code)
       removeClient(room, socket.id)
+      const hadBrowserBoard = Boolean(socket.data.browserBoardUserId)
+      delete socket.data.browserBoardUserId
 
       const hostSocketId = [...room.clients.values()].find((c) => c.isHost)?.socketId
       reassignControllersForSocket(code, socket.id, disconnected ? undefined : hostSocketId)
 
       socket.leave(roomChannel(code))
-      if (!isRoomEmpty(room)) emitSnapshot(code)
-      else {
+      if (!isRoomEmpty(room)) {
+        if (hadBrowserBoard) syncRoomAutodartsBinding(code)
+        emitSnapshot(code)
+      } else {
         autodartsPendingTurnByRoomCode.delete(code)
         room.autodartsBoundUserId = null
         autodarts.unbindRoom(code)
@@ -2497,11 +2499,12 @@ io.on('connection', (socket) => {
 
   socket.on('dailyCheckout:autodartsWatch', (raw, cb) => {
     try {
-      const { authToken, captureId } = watchDailyBoardSchema.parse(raw)
+      const { authToken, captureId, browserBoardUserId } = watchDailyBoardSchema.parse(raw)
       const auth = resolveAuthIdentity(authToken)
       if (!auth) throw new GameRuleError('AUTH_REQUIRED', 'Sign in to use your Autodarts board.')
 
-      const board = autodarts.isEnabled() ? getPersonalAutodartsBoard(auth.userId) : null
+      const browserSocket = browserBoardUserId === auth.userId ? socket : undefined
+      const board = autodarts.isEnabled() ? getPersonalAutodartsBoard(auth.userId, browserSocket) : null
       if (!board) {
         stopDailyBoard()
         cb?.({ ok: true })
@@ -2510,6 +2513,7 @@ io.on('connection', (socket) => {
 
       leaveCurrentRoomIfAny()
       socket.data.dailyBoardCapture = { captureId, userId: auth.userId } satisfies DailyBoardCapture
+      socket.data.browserBoardUserId = board.browserSocket ? auth.userId : undefined
       bindPersonalAutodartsBoard(dailyBoardScope, auth.userId, board)
       cb?.({ ok: true })
     } catch (error) {
@@ -2522,6 +2526,17 @@ io.on('connection', (socket) => {
     const capture = socket.data.dailyBoardCapture as DailyBoardCapture | undefined
     const parsed = dailyBoardCaptureSchema.safeParse(raw)
     if (parsed.success && parsed.data.captureId === capture?.captureId) stopDailyBoard()
+  })
+
+  socket.on('autodarts:browserRelease', (code: unknown) => {
+    if (typeof code !== 'string' || socket.data.roomCode !== code || !socket.data.browserBoardUserId) return
+    delete socket.data.browserBoardUserId
+    try {
+      syncRoomAutodartsBinding(code)
+      emitSnapshot(code)
+    } catch (error) {
+      console.warn('Could not release browser board', error instanceof Error ? error.message : error)
+    }
   })
 
   socket.on('social:identify', (raw, cb) => {
@@ -2972,7 +2987,7 @@ io.on('connection', (socket) => {
 
   socket.on('room:join', (raw, cb) => {
     try {
-      const { code, name, hostSecret, authToken, asSpectator, deviceKey } = joinSchema.parse(raw)
+      const { code, name, hostSecret, authToken, asSpectator, deviceKey, browserBoardUserId } = joinSchema.parse(raw)
       if (!code) throw new GameRuleError('NEED_CODE', 'Room code is required')
       const auth = resolveOptionalAuthIdentity(authToken)
       const userId = auth?.userId
@@ -3045,6 +3060,8 @@ io.on('connection', (socket) => {
       })
 
       addClient(room, { socketId: socket.id, name: room.match.players.find((player) => player.id === playerId)?.name ?? effectiveName, userId, deviceHash, isHost, role })
+      const hadBrowserBoard = Boolean(socket.data.browserBoardUserId)
+      socket.data.browserBoardUserId = role === 'PLAYER' && userId === browserBoardUserId ? userId : undefined
       setSocketUser(userId)
 
       socket.join(roomChannel(code))
@@ -3056,7 +3073,7 @@ io.on('connection', (socket) => {
 
       const controlledPlayerIds = Object.keys(room.controllerSocketIdByPlayerId).filter((id) => room.controllerSocketIdByPlayerId[id] === socket.id)
       cb?.({ ok: true, role, playerId, controlledPlayerIds, hostSecret: isHost ? room.hostSecret : undefined })
-      if (gameStarted && role === 'PLAYER') {
+      if (gameStarted && (role === 'PLAYER' || hadBrowserBoard)) {
         syncRoomAutodartsBinding(code)
       }
       emitSnapshot(code)

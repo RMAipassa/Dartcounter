@@ -56,6 +56,7 @@ export type AutodartsRoomState = {
   lastEventAt: number | null
   lastError: string | null
   supportsBoardControls: boolean
+  usesBrowserBoard: boolean
 }
 
 export type AutodartsPendingTurn = {
