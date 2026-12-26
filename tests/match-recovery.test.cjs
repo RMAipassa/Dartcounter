@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
 const { randomBytes } = require('node:crypto')
 const { once } = require('node:events')
-const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises')
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises')
 const { createRequire } = require('node:module')
 const os = require('node:os')
 const path = require('node:path')
@@ -236,6 +236,10 @@ test('restores matches and controllers after refresh and a forced server restart
     const removedVisit = await eventWithSnapshot(training, 'game:undoLastTurn', { hostSecret: practiceRoom.hostSecret })
     assert.deepEqual(removedVisit.snapshot.match.practiceStats, secondPracticeLeg.practiceStats)
 
+    const spectator = await client(server.url, sockets)
+    await emit(spectator, 'room:join', { code: practiceRoom.code, name: 'Spectator', asSpectator: true })
+    await emit(training, 'room:leave')
+
     // Kill immediately after the successful acknowledgements, like the Windows updater.
     await stopServer(server)
     for (const socket of sockets) socket.close()
@@ -260,8 +264,19 @@ test('restores matches and controllers after refresh and a forced server restart
     const resumedAround = await client(server.url, sockets)
     const restoredAround = await eventWithSnapshot(resumedAround, 'room:join', { code: aroundRoom.code, name: 'Around', hostSecret: aroundRoom.hostSecret })
     assert.equal(restoredAround.snapshot.match.leg.players[0].remaining, 2)
-    const missing = await resumedAround.timeout(3000).emitWithAck('room:join', { code: practiceRoom.code, name: 'Practice', hostSecret: practiceRoom.hostSecret })
-    assert.equal(missing.code, 'ROOM_NOT_FOUND')
+    const resumedTraining = await client(server.url, sockets)
+    const restoredPractice = await eventWithSnapshot(resumedTraining, 'room:join', {
+      code: practiceRoom.code, name: 'Practice', hostSecret: practiceRoom.hostSecret,
+    })
+    assert.equal(restoredPractice.response.role, 'PLAYER')
+    assert.equal(restoredPractice.response.playerId, practiceRoom.playerId)
+    assert.equal(restoredPractice.snapshot.match.status, 'LIVE')
+    assert.equal(restoredPractice.snapshot.match.leg.legNumber, 3)
+    assert.equal(restoredPractice.snapshot.match.leg.players[0].remaining, 121)
+    assert.deepEqual(restoredPractice.snapshot.match.practiceStats, secondPracticeLeg.practiceStats)
+    const continuedPractice = await eventWithSnapshot(resumedTraining, 'game:submitTurn', { total: 60 })
+    assert.equal(continuedPractice.snapshot.match.leg.players[0].remaining, 61)
+    assert.deepEqual(continuedPractice.snapshot.match.practiceStats, activePracticeLeg.practiceStats)
     const resumedSetHost = await client(server.url, sockets)
     const restoredSet = await eventWithSnapshot(resumedSetHost, 'room:join', { code: setRoom.code, name: 'Set player', hostSecret: setRoom.hostSecret })
     assert.equal(restoredSet.snapshot.match.currentSetNumber, 2)
@@ -297,7 +312,11 @@ test('lists only authorized open matches and restores the owner on another devic
     await emit(owner, 'lobby:startGame', { hostSecret: match.hostSecret, startingPlayerIndex: 0 })
     await emit(owner, 'game:submitTurn', { total: 60 })
     const lobby = await emit(owner, 'room:create', { name: 'Owner', authToken: token, deviceKey: ownerDevice, settings: around })
-    await emit(owner, 'room:create', { name: 'Owner', authToken: token, deviceKey: ownerDevice, settings: practice })
+    const drill = await emit(owner, 'room:create', {
+      name: 'Owner', authToken: token, deviceKey: ownerDevice, settings: { ...practice, practiceMode: 'DOUBLES' }, isPublic: true,
+    })
+    await emit(owner, 'game:submitTurn', { darts: [{ segment: 1, multiplier: 2 }] })
+    assert.ok(!(await emit(outsider, 'rooms:listPublic')).rooms.some((room) => room.code === drill.code))
     const finished = await emit(owner, 'room:create', { name: 'Owner', authToken: token, settings: { ...x01, startScore: 121, legsToWin: 1 } })
     await emit(owner, 'lobby:startGame', { hostSecret: finished.hostSecret, startingPlayerIndex: 0 })
     await emit(owner, 'game:submitTurn', { darts: [{ segment: 20, multiplier: 3 }, { segment: 7, multiplier: 3 }, { segment: 20, multiplier: 2 }] })
@@ -315,7 +334,11 @@ test('lists only authorized open matches and restores the owner on another devic
     const newDevice = await client(server.url, sockets)
     const ownRooms = await emit(newDevice, 'rooms:listMine', { authToken: token })
     assert.deepEqual(new Set(ownRooms.matches.map((room) => `${room.code}:${room.status}:${room.role}`)),
-      new Set([`${match.code}:LIVE:HOST`, `${lobby.code}:LOBBY:HOST`]))
+      new Set([`${match.code}:LIVE:HOST`, `${lobby.code}:LOBBY:HOST`, `${drill.code}:LIVE:HOST`]))
+    assert.equal(ownRooms.matches.find((room) => room.code === drill.code).practiceMode, 'DOUBLES')
+    const resumedDrill = await eventWithSnapshot(newDevice, 'room:join', { code: drill.code, name: 'Owner', authToken: token })
+    assert.equal(resumedDrill.response.hostSecret, drill.hostSecret)
+    assert.equal(resumedDrill.snapshot.match.leg.players[0].remaining, 2)
     const joined = await eventWithSnapshot(newDevice, 'room:join', { code: match.code, name: 'Owner', authToken: token })
     assert.equal(joined.response.hostSecret, match.hostSecret)
     assert.equal(joined.snapshot.match.leg.players[0].remaining, 241)
@@ -452,6 +475,20 @@ test('saves private practice stats for confirmed visits, including undo and serv
     await stopServer(server)
     server = await startServer(cwd)
     assert.deepEqual((await getStats(token)).practice, saved.practice)
+
+    const { users } = JSON.parse(await readFile(path.join(cwd, 'data', 'auth-store.json'), 'utf8'))
+    const legacyFolder = path.join(cwd, 'data', 'practice-stats', users.find((user) => user.email === 'practice-owner@example.test').id)
+    await mkdir(legacyFolder, { recursive: true })
+    await writeFile(path.join(legacyFolder, '1-LEGACY.json'), JSON.stringify({
+      mode: 'X01',
+      legs: [{
+        legNumber: 1, updatedAt: 1, startScore: 301, remaining: 241, completed: false,
+        visits: 1, dartsThrown: 3, pointsScored: 60, highestVisit: 60, finish: null, targets: [],
+      }],
+    }))
+    const withLegacy = (await getStats(token)).practice.X01
+    assert.equal(withLegacy.allTime.sessions, 2)
+    assert.equal(withLegacy.allTime.visits, 3)
   } finally {
     for (const socket of sockets) socket.close()
     await stopServer(server)

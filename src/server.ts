@@ -35,7 +35,7 @@ import {
   setUserAutodartsCredentials,
   setUserAutodartsDevice,
 } from './auth/store'
-import { getPracticeStats, savePracticeStats } from './auth/practice-stats'
+import { getPracticeStats } from './auth/practice-stats'
 import { getGlobalRecords, getUserStats, recordFinishedMatch } from './auth/stats'
 import {
   getDailyCheckoutTarget,
@@ -84,11 +84,11 @@ import {
   assertHost,
   canHostRoom,
   createRoom,
-  deleteRoom,
   getClient,
   getRoom,
   isRoomEmpty,
   listLiveRoomsForUser,
+  listPracticeRoomsForUser,
   listPublicRooms,
   listMyOpenMatches,
   persistRoom,
@@ -940,7 +940,7 @@ app.get('/api/stats/me', (req, res) => {
     return
   }
   res.set('Cache-Control', 'private, no-store')
-  res.status(200).json({ ok: true, stats: { ...getUserStats(user.id), practice: getPracticeStats(user.id) } })
+  res.status(200).json({ ok: true, stats: { ...getUserStats(user.id), practice: getPracticeStats(user.id, listPracticeRoomsForUser(user.id)) } })
 })
 
 app.get('/api/stats/global', (_req, res) => {
@@ -2017,21 +2017,6 @@ function syncRoomAutodartsBinding(roomCode: string): void {
   bindPersonalAutodartsBoard(roomCode, userId, board)
 }
 
-function updateScoredRoom<T>(room: RoomState, update: () => T): T {
-  return updateSavedRoom(room, () => {
-    const result = update()
-    if (room.match.settings.gameType === 'PRACTICE' && room.hostUserId) {
-      try {
-        savePracticeStats(room.hostUserId, room.code, room.createdAt, room.match)
-      } catch (error) {
-        console.error(`[practice] Could not save stats for ${room.code}`, error)
-        throw new GameRuleError('MATCH_SAVE_FAILED', 'Could not save practice stats. The change was not applied.')
-      }
-    }
-    return result
-  })
-}
-
 function submitTurnForCurrentPlayer(args: {
   roomCode: string
   input: TurnInput
@@ -2071,7 +2056,7 @@ function submitTurnForCurrentPlayer(args: {
   let finishedSetNumber: number | null = null
   let winnerId: string | null = null
 
-  const matchFinished = updateScoredRoom(room, () => {
+  const matchFinished = updateSavedRoom(room, () => {
     if (!room.match.lockedAt) room.match.lockedAt = Date.now()
     const turn: TurnRecord = { id: randomId(9), playerId: currentPlayerId, createdAt: Date.now(), input: args.input }
     const leg = room.match.legs[room.match.currentLegIndex]
@@ -2459,40 +2444,12 @@ io.on('connection', (socket) => {
   function detachFromRoom(code: string, disconnected = false) {
     try {
       const room = getRoom(code)
-      const leavingClient = getClient(room, socket.id)
       removeClient(room, socket.id)
-
-      // Saved matches retain their owner when the host goes offline or switches rooms.
-      if (leavingClient?.isHost && room.clients.size > 0 && room.match.settings.gameType === 'PRACTICE' &&
-          ![...room.clients.values()].some((client) => client.isHost)) {
-        const remaining = [...room.clients.values()]
-        const secondPlayerName = room.match.players[1]?.name?.toLowerCase()
-        let nextHost =
-          (secondPlayerName
-            ? remaining.find((c) => c.role === 'PLAYER' && c.name.toLowerCase() === secondPlayerName)
-            : undefined) ??
-          remaining.find((c) => c.role === 'PLAYER') ??
-          remaining[0]
-
-        updateSavedRoom(room, () => { room.hostSecret = randomId(18) })
-        for (const c of remaining) c.isHost = false
-        nextHost.isHost = true
-
-        io.to(nextHost.socketId).emit('room:hostGranted', {
-          code: room.code,
-          hostSecret: room.hostSecret,
-          reason: 'HOST_LEFT',
-        })
-        io.to(roomChannel(code)).emit('room:toast', {
-          message: `${nextHost.name} is now host.`,
-        })
-      }
 
       const hostSocketId = [...room.clients.values()].find((c) => c.isHost)?.socketId
       reassignControllersForSocket(code, socket.id, disconnected ? undefined : hostSocketId)
 
       socket.leave(roomChannel(code))
-      // Room deletion is delayed (to allow refresh/rejoin)
       if (!isRoomEmpty(room)) emitSnapshot(code)
       else {
         autodartsPendingTurnByRoomCode.delete(code)
@@ -3448,7 +3405,7 @@ io.on('connection', (socket) => {
       const room = getRoom(code)
       assertHost(room, hostSecret)
 
-      updateScoredRoom(room, () => {
+      updateSavedRoom(room, () => {
         // Find last turn in current leg, or previous leg.
         const settings = room.match.settings
         const continuousPractice = settings.gameType === 'PRACTICE' && settings.practiceMode === 'X01'

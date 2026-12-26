@@ -5,12 +5,15 @@ import Link from 'next/link'
 import Icon from './Icon'
 
 export default function ResumeMatch() {
-  const [code, setCode] = useState<string | null>(null)
+  const [rooms, setRooms] = useState<Array<{ code: string; label: string }>>([])
 
   useEffect(() => {
-    const saved = localStorage.getItem('dc_activeMatch')
-    if (saved && /^[A-Z0-9]{6}$/.test(saved)) setCode(saved)
+    const savedRooms = [
+      { code: localStorage.getItem('dc_activeMatch'), label: 'Resume match' },
+      { code: localStorage.getItem('dc_activePractice'), label: 'Resume practice' },
+    ]
+    setRooms(savedRooms.flatMap(({ code, label }) => code && /^[A-Z0-9]{6}$/.test(code) ? [{ code, label }] : []))
   }, [])
 
-  return code ? <Link className="btn" href={`/room/${code}/game`}><Icon name="arrow" /> Resume match · {code}</Link> : null
+  return rooms.map(({ code, label }) => <Link key={label} className="btn" href={`/room/${code}/game`}><Icon name="arrow" /> {label} · {code}</Link>)
 }

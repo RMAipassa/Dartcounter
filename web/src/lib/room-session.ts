@@ -40,12 +40,14 @@ export function rememberRoomRole(code: string, role: 'PLAYER' | 'SPECTATOR') {
   localStorage.setItem(`dc_roomRole_${code.toUpperCase()}`, role)
 }
 
-export function rememberActiveMatch(snapshot: RoomSnapshot) {
-  if (snapshot.match.settings.gameType === 'PRACTICE') return
+export function rememberActiveMatch(snapshot: RoomSnapshot, socketId?: string) {
+  const practice = snapshot.match.settings.gameType === 'PRACTICE'
+  if (practice && !snapshot.clients.some((client) => client.socketId === socketId && client.isHost)) return
+  const key = practice ? 'dc_activePractice' : 'dc_activeMatch'
   if (snapshot.match.status === 'LIVE') {
-    localStorage.setItem('dc_activeMatch', snapshot.code)
-  } else if (localStorage.getItem('dc_activeMatch') === snapshot.code) {
-    localStorage.removeItem('dc_activeMatch')
+    localStorage.setItem(key, snapshot.code)
+  } else if (localStorage.getItem(key) === snapshot.code) {
+    localStorage.removeItem(key)
   }
 }
 

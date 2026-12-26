@@ -141,7 +141,7 @@ export default function GamePage() {
     socket.on('room:snapshot', (s: RoomSnapshot) => {
       if (!mounted) return
       if (s?.code?.toUpperCase?.() !== code) return
-      rememberActiveMatch(s)
+      rememberActiveMatch(s, socket.id)
       setSnap(s)
       const debug = s?.room?.autodartsRoutingDebug
       if (debug?.missingPersonalDevice && debug?.currentPlayerUserId) {

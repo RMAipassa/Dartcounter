@@ -42,7 +42,7 @@ export default function LobbyPage() {
     socket.on('room:snapshot', (s: any) => {
       if (!mounted) return
       if (s?.code?.toUpperCase?.() !== code) return
-      rememberActiveMatch(s)
+      rememberActiveMatch(s, socket.id)
       setSnap(s)
 
       const status = s?.match?.status

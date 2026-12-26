@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import { computePracticeResults, isTargetPractice, scaledRate, summarizePracticeResults, type PracticeLegResult, type PracticePerformance } from '../game/practice-stats'
-import type { PracticeMode, X01MatchState } from '../game/types'
-import { writeJsonAtomically } from '../store/json-file'
+import type { PracticeMode } from '../game/types'
+import type { SavedMatch } from '../store/saved-matches'
 
 const directory = path.join(process.cwd(), 'data', 'practice-stats')
 const accountId = z.string().regex(/^[A-Za-z0-9_-]+$/)
@@ -43,35 +43,34 @@ type PracticeModeStats = {
 
 export type PracticeStatsView = Record<PracticeMode, PracticeModeStats>
 
-export function savePracticeStats(userId: string, roomCode: string, createdAt: number, match: X01MatchState): void {
-  const session = computePracticeResults(match)
-  if (!session) return
-
-  const sessionId = `${createdAt}-${roomCode}.json`
-  if (!sessionName.test(sessionId)) throw new Error('Invalid practice session ID')
-  const file = path.join(directory, accountId.parse(userId), sessionId)
-
-  // Each save replaces the same session, so undo, reconnects and later legs don't duplicate totals.
-  if (session.legs.length === 0) rmSync(file, { force: true })
-  else writeJsonAtomically(file, session)
-}
-
-export function getPracticeStats(userId: string): PracticeStatsView {
+export function getPracticeStats(userId: string, rooms: ReadonlyArray<Pick<SavedMatch, 'code' | 'createdAt' | 'match'>>): PracticeStatsView {
   const folder = path.join(directory, accountId.parse(userId))
-  const byMode: Record<PracticeMode, Array<PracticeSession & { id: string }>> = {
-    X01: [], RANDOM_CHECKOUT: [], DOUBLES: [], TRIPLES: [],
-  }
+  const sessions = new Map<string, PracticeSession>()
+  // Sessions from before practice rooms were saved only have a stats file.
   if (existsSync(folder)) {
     for (const file of readdirSync(folder, { withFileTypes: true })) {
       if (!file.isFile() || !sessionName.test(file.name)) continue
       try {
         const session = sessionSchema.parse(JSON.parse(readFileSync(path.join(folder, file.name), 'utf8')))
-        byMode[session.mode].push({ ...session, id: file.name })
+        sessions.set(file.name, session)
       } catch {
         console.warn(`[practice] Could not read practice stats ${file.name}`)
       }
     }
   }
+
+  // Build stats from the same saved turns used to restore the room, including undos.
+  for (const room of rooms) {
+    const id = `${room.createdAt}-${room.code}.json`
+    const session = computePracticeResults(room.match)
+    if (session?.legs.length) sessions.set(id, session)
+    else sessions.delete(id)
+  }
+
+  const byMode: Record<PracticeMode, Array<PracticeSession & { id: string }>> = {
+    X01: [], RANDOM_CHECKOUT: [], DOUBLES: [], TRIPLES: [],
+  }
+  for (const [id, session] of sessions) byMode[session.mode].push({ ...session, id })
 
   return {
     X01: summarizeMode(byMode.X01, 'X01'),

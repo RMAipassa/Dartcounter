@@ -92,11 +92,11 @@ To try the UI on a phone, use single-port hosting and open `http://<your-PC's-LA
 
 ## Saved matches
 
-X01 and Around the Board rooms are saved automatically to `data/matches/` on the server. Confirmed turns, rules, players, and the active leg survive server restarts and the Windows auto-updater. The game reconnects when the server comes back, and **Resume match** on Home opens the last active match on that browser. You can also use the original room code. Keep the same `data/` directory across deployments.
+X01, Around the Board, and Practice rooms are saved automatically to `data/matches/` on the server. Confirmed turns, rules, players, and the active leg or target survive server restarts and the Windows auto-updater. The game reconnects when the server comes back. **Resume match** and **Resume practice** on Home reopen the last active match or practice session on that browser. You can also use the original room code. Keep the same `data/` directory across deployments.
 
-Practice rooms are temporary. Saves preserve submitted turns; a visit that was still being entered is not part of the match until it is submitted.
+Saves preserve submitted turns; a turn that was still being entered is not saved until it is submitted.
 
-**My matches** lists open rooms belonging to your signed-in account or this browser, including private rooms. Switching rooms keeps your host access. If a match was saved before account-based recovery was added, reopen it while signed in on the original host browser to link it to your account.
+**My matches** lists open matches and practice sessions belonging to your signed-in account or this browser, including private rooms. Switching rooms keeps your host access. If a match was saved before account-based recovery was added, reopen it while signed in on the original host browser to link it to your account.
 
 Run `npm run test:recovery` after installing the server and web dependencies to test recovery against an isolated server.
 

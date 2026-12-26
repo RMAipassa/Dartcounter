@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto'
 import { GameRuleError } from '../game/errors'
 import type { GameSettings, Player, PlayerId, X01MatchState } from '../game/types'
 import type { z } from 'zod'
-import { readSavedMatches, removeSavedMatch, writeSavedMatch, type SavedMatch } from './saved-matches'
+import { readSavedMatches, writeSavedMatch, type SavedMatch } from './saved-matches'
 
 export type RoomCode = string
 
@@ -30,17 +30,14 @@ export type RoomState = {
   autodartsBoundUserId: string | null
   statsRecorded: boolean
   match: X01MatchState
-  emptyDeleteTimer: NodeJS.Timeout | null
 }
 
 const rooms = new Map<RoomCode, RoomState>()
 
-const ROOM_DELETE_DELAY_MS = 120_000
-
 export function restoreRooms(settings: z.ZodType<GameSettings>): RoomState[] {
   return readSavedMatches(settings).map((saved) => {
     const room: RoomState = {
-      ...saved, clients: new Map(), controllerSocketIdByPlayerId: {}, autodartsBoundUserId: null, emptyDeleteTimer: null,
+      ...saved, clients: new Map(), controllerSocketIdByPlayerId: {}, autodartsBoundUserId: null,
     }
     rooms.set(room.code, room)
     return room
@@ -52,10 +49,9 @@ function savedFields(room: RoomState): SavedMatch {
   return { code, title, isPublic, createdAt, hostSecret, hostUserId, playerUserIdByPlayerId, guestDevicesByPlayerId, localOwnerByPlayerId, statsRecorded, match }
 }
 
-export function persistRoom(room: RoomState, wasSaved = false): void {
+export function persistRoom(room: RoomState): void {
   try {
-    if (room.match.settings.gameType !== 'PRACTICE') writeSavedMatch(savedFields(room))
-    else if (wasSaved) removeSavedMatch(room.code)
+    writeSavedMatch(savedFields(room))
   } catch (error) {
     console.error(`[matches] Could not save room ${room.code}`, error instanceof Error ? error.message : error)
     throw new GameRuleError('MATCH_SAVE_FAILED', 'Could not save this match. The change was not applied.')
@@ -67,7 +63,7 @@ export function updateSavedRoom<T>(room: RoomState, update: () => T): T {
   const controllers = { ...room.controllerSocketIdByPlayerId }
   try {
     const result = update()
-    persistRoom(room, previous.match.settings.gameType !== 'PRACTICE')
+    persistRoom(room)
     return result
   } catch (error) {
     Object.assign(room, previous, { controllerSocketIdByPlayerId: controllers })
@@ -130,7 +126,6 @@ export function createRoom(args: { hostName: string; settings: GameSettings }): 
     autodartsBoundUserId: null,
     statsRecorded: false,
     match,
-    emptyDeleteTimer: null,
   }
   rooms.set(code, room)
   return room
@@ -148,7 +143,7 @@ export function listPublicRooms() {
   }> = []
 
   for (const room of rooms.values()) {
-    if (!room.isPublic || room.clients.size === 0) continue
+    if (!room.isPublic || room.match.settings.gameType === 'PRACTICE' || room.clients.size === 0) continue
     out.push({
       code: room.code,
       title: room.title,
@@ -178,6 +173,10 @@ export function listLiveRoomsForUser(userId: string): RoomState[] {
   )
 }
 
+export function listPracticeRoomsForUser(userId: string): RoomState[] {
+  return [...rooms.values()].filter((room) => room.hostUserId === userId && room.match.settings.gameType === 'PRACTICE')
+}
+
 export function canHostRoom(room: RoomState, userId?: string, hostSecret?: string) {
   return Boolean((userId && room.hostUserId === userId) || (hostSecret && room.hostSecret === hostSecret))
 }
@@ -185,9 +184,11 @@ export function canHostRoom(room: RoomState, userId?: string, hostSecret?: strin
 export function listMyOpenMatches(args: { userId?: string; deviceHash?: string; hostProofs: Map<string, string> }) {
   const matches = []
   for (const room of rooms.values()) {
-    const { gameType } = room.match.settings
-    if (gameType === 'PRACTICE' || room.match.status === 'FINISHED') continue
+    const { settings } = room.match
+    const { gameType } = settings
+    if (room.match.status === 'FINISHED') continue
     const host = canHostRoom(room, args.userId, args.hostProofs.get(room.code))
+    if (gameType === 'PRACTICE' && !host) continue
     const participant = room.match.players.some(({ id }) =>
       (args.userId && room.playerUserIdByPlayerId[id] === args.userId) ||
       (args.deviceHash && room.guestDevicesByPlayerId[id] === args.deviceHash),
@@ -199,7 +200,8 @@ export function listMyOpenMatches(args: { userId?: string; deviceHash?: string; 
       code: room.code,
       title: room.title,
       gameType,
-      startScore: room.match.settings.gameType === 'X01' ? room.match.settings.startScore : undefined,
+      startScore: gameType === 'X01' || (gameType === 'PRACTICE' && settings.practiceMode === 'X01') ? settings.startScore : undefined,
+      practiceMode: gameType === 'PRACTICE' ? settings.practiceMode : undefined,
       status: room.match.status,
       role: host ? 'HOST' : 'PLAYER',
       players: room.match.players.map((p) => p.name),
@@ -209,20 +211,7 @@ export function listMyOpenMatches(args: { userId?: string; deviceHash?: string; 
   return matches.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
 }
 
-export function deleteRoom(code: RoomCode): void {
-  const room = rooms.get(code)
-  if (room?.emptyDeleteTimer) {
-    clearTimeout(room.emptyDeleteTimer)
-    room.emptyDeleteTimer = null
-  }
-  rooms.delete(code)
-}
-
 export function addClient(room: RoomState, client: ClientInfo): void {
-  if (room.emptyDeleteTimer) {
-    clearTimeout(room.emptyDeleteTimer)
-    room.emptyDeleteTimer = null
-  }
   room.clients.set(client.socketId, client)
 }
 
@@ -232,16 +221,6 @@ export function getClient(room: RoomState, socketId: string): ClientInfo | null 
 
 export function removeClient(room: RoomState, socketId: string): void {
   room.clients.delete(socketId)
-
-  if (room.match.settings.gameType === 'PRACTICE' && room.clients.size === 0 && !room.emptyDeleteTimer) {
-    room.emptyDeleteTimer = setTimeout(() => {
-      // if the room still exists and still empty, delete
-      const r = rooms.get(room.code)
-      if (!r) return
-      if (r.clients.size !== 0) return
-      rooms.delete(room.code)
-    }, ROOM_DELETE_DELAY_MS)
-  }
 }
 
 export function isRoomEmpty(room: RoomState): boolean {

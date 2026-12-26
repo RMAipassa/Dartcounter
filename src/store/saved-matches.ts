@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import type { GameSettings, X01MatchState } from '../game/types'
@@ -69,7 +69,7 @@ export function readSavedMatches(settings: z.ZodType<GameSettings>): SavedMatch[
     try {
       const { room } = fileSchema.parse(JSON.parse(readFileSync(path.join(directory, file.name), 'utf8')))
       if (file.name !== `${room.code}.json` || !room.match.legs[room.match.currentLegIndex]) throw new Error('Invalid saved room')
-      if (room.match.settings.gameType !== 'PRACTICE') restored.push(room)
+      restored.push(room)
     } catch {
       // Leave unreadable saves on disk for recovery, and never log their contents.
       console.warn(`[matches] Could not restore ${file.name}`)
@@ -81,8 +81,4 @@ export function readSavedMatches(settings: z.ZodType<GameSettings>): SavedMatch[
 export function writeSavedMatch(room: SavedMatch): void {
   const file = path.join(directory, `${roomCode.parse(room.code)}.json`)
   writeJsonAtomically(file, { version: 1, room })
-}
-
-export function removeSavedMatch(code: string): void {
-  rmSync(path.join(directory, `${roomCode.parse(code)}.json`), { force: true })
 }

@@ -6,16 +6,34 @@ import Icon from '@/components/Icon'
 import { getServerUrl } from '@/lib/config'
 import { getSocket } from '@/lib/socket'
 import { hostProofsForBrowser, rememberRoomRole, roomDeviceKey } from '@/lib/room-session'
+import type { PracticeMode } from '@/lib/types'
 
 type OpenMatch = {
   code: string
   title: string
-  gameType: 'X01' | 'AROUND'
+  gameType: 'X01' | 'AROUND' | 'PRACTICE'
+  practiceMode?: PracticeMode
   startScore?: number
   status: 'LOBBY' | 'LIVE'
   role: 'HOST' | 'PLAYER'
   players: string[]
   lastPlayedAt: number
+}
+
+const practiceFormats: Record<PracticeMode, string> = {
+  X01: 'X01 practice',
+  RANDOM_CHECKOUT: 'Random checkout practice',
+  DOUBLES: 'Doubles practice',
+  TRIPLES: 'Trebles practice',
+}
+
+function matchFormat(match: OpenMatch): string {
+  if (match.gameType === 'PRACTICE') {
+    if (match.practiceMode === 'X01' && match.startScore) return `${match.startScore} X01 practice`
+    return match.practiceMode ? practiceFormats[match.practiceMode] : 'Practice'
+  }
+  if (match.gameType === 'AROUND') return 'Around the Board'
+  return match.startScore ? `${match.startScore} X01` : 'X01'
 }
 
 export default function MyMatchesPage() {
@@ -51,7 +69,7 @@ export default function MyMatchesPage() {
         <div className="overviewIdentity">
           <span className="eyebrow">Pick up where you left off</span>
           <h1 className="title">My matches</h1>
-          <p className="subtitle">Open rooms from this browser and matches linked to your account.</p>
+          <p className="subtitle">Open matches and practice sessions from this browser or linked to your account.</p>
         </div>
         <Link className="btn btnPrimary" href="/create"><Icon name="plus" /> New match</Link>
       </header>
@@ -70,7 +88,8 @@ export default function MyMatchesPage() {
       <div className="grid2" aria-busy={loading}>
         {matches.map((match) => {
           const live = match.status === 'LIVE'
-          const format = match.gameType === 'AROUND' ? 'Around the Board' : `${match.startScore ?? 'X01'}${match.startScore ? ' X01' : ''}`
+          const format = matchFormat(match)
+          const resumeLabel = match.gameType === 'PRACTICE' ? 'Resume practice' : 'Resume match'
           return <article className="card col sectionCard" key={match.code}>
             <div className="row"><span className="pill">{live ? 'In progress' : 'In lobby'}</span><span className="pill">{match.role === 'HOST' ? 'Host' : 'Player'}</span></div>
             <h3 className="sectionTitle">{match.title || format}</h3>
@@ -78,7 +97,7 @@ export default function MyMatchesPage() {
             <p className="help sectionMuted">{match.players.join(' · ') || 'No players yet'}</p>
             <div className="row spread">
               <time className="help" dateTime={new Date(match.lastPlayedAt).toISOString()}>{new Date(match.lastPlayedAt).toLocaleDateString()}</time>
-              <Link className={live ? 'btn btnPrimary' : 'btn'} href={`/room/${match.code}/${live ? 'game' : 'lobby'}`} onClick={() => rememberRoomRole(match.code, 'PLAYER')}>{live ? 'Resume match' : 'Open lobby'} <Icon name="arrow" /></Link>
+              <Link className={live ? 'btn btnPrimary' : 'btn'} href={`/room/${match.code}/${live ? 'game' : 'lobby'}`} onClick={() => rememberRoomRole(match.code, 'PLAYER')}>{live ? resumeLabel : 'Open lobby'} <Icon name="arrow" /></Link>
             </div>
           </article>
         })}
