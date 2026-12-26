@@ -62,6 +62,8 @@ async function exerciseBoard(t, source) {
 
   const dart = { segment: { number: 20, multiplier: 3 } }
   let state = { running: true, numThrows: 1, throws: [dart] }
+  let resetStateReads = 0
+  let applyReset = true
   const boardCommands = []
   board = createServer((req, res) => {
     if (req.method === 'PUT' && req.url === '/api/start') {
@@ -72,8 +74,7 @@ async function exerciseBoard(t, source) {
     }
     if (req.method === 'POST' && req.url === '/api/reset') {
       boardCommands.push(req.url)
-      // Some board versions only report that the throws list emptied.
-      state = { running: true, status: 'throw', throws: [] }
+      resetStateReads = 0
       res.writeHead(204).end()
       return
     }
@@ -87,6 +88,10 @@ async function exerciseBoard(t, source) {
     assert.equal(req.url, '/api/state')
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify(state))
+    if (boardCommands.at(-1) === '/api/reset' && resetStateReads++ === 0 && applyReset) {
+      // The first state read can still show takeout after the reset was accepted.
+      state = { running: true, status: 'throw', throws: [] }
+    }
   }).listen(0, '127.0.0.1')
   await once(board, 'listening')
 
@@ -271,7 +276,11 @@ async function exerciseBoard(t, source) {
     // Reset from Board Manager itself rather than from Dartcounter when using a bridge.
     state = { running: true, status: 'throw', event: 'manualReset' }
   } else {
-    assert.equal((await post(boardCommand, { action: 'reset' }, login.token)).ok, true)
+    state = { running: true, status: 'takeout', event: 'throwDetected', throws: state.throws }
+    assert.deepEqual(await post(boardCommand, { action: 'reset' }, login.token), {
+      ok: true, message: 'Detection reset. Score any remaining draft manually if needed.',
+    })
+    assert.ok(resetStateReads >= 2, 'wait for takeout to clear before confirming reset')
     assert.deepEqual(boardCommands, ['/api/start', '/api/reset'])
   }
   const paused = await reset
@@ -416,8 +425,38 @@ async function exerciseBoard(t, source) {
     state = { running: false, status: 'stopped', event: 'Calibration finished' }
     stoppedCalibrationResponse.writeHead(204).end()
     assert.deepEqual(await stoppedCalibration, {
-      ok: true, message: 'Calibration finished. Start detection in Autodarts before throwing.',
+      ok: true, message: 'Calibration finished. Use Start board before throwing.',
     })
     socket.emit('dailyCheckout:autodartsStop', { captureId: 'day-next-visit' })
+
+    // A repeat calibration can start and finish before the command returns,
+    // leaving the same event as before the request.
+    state = { running: true, status: 'throw', event: 'calibrationFinished' }
+    const repeatStarted = once(board, 'calibrating', { signal: AbortSignal.timeout(3000) })
+    const repeated = post(boardCommand, { action: 'calibrate' }, login.token)
+    const [repeatResponse] = await repeatStarted
+    const [repeatObservation] = await once(board, 'request', { signal: AbortSignal.timeout(3000) })
+    assert.equal(repeatObservation.url, '/api/state')
+    state = { running: true, status: 'throw', event: 'calibrationFinished' }
+    repeatResponse.writeHead(204).end()
+    assert.deepEqual(await repeated, { ok: true, message: 'Calibration finished. Ready to throw.' })
+
+    const failureStarted = once(board, 'calibrating', { signal: AbortSignal.timeout(3000) })
+    const failed = post(boardCommand, { action: 'calibrate' }, login.token)
+    const [failureResponse] = await failureStarted
+    state = { running: true, status: 'error', event: 'calibrationFailed' }
+    failureResponse.writeHead(204).end()
+    const failure = await failed
+    assert.equal(failure.ok, false)
+    assert.match(failure.message, /reported that calibration failed/)
+
+    // Even when a stalled board omits its dart list, the reset should reach it.
+    // An accepted command alone does not mean takeout has cleared.
+    state = { running: true, status: 'takeout' }
+    applyReset = false
+    const stuck = await post(boardCommand, { action: 'reset' }, login.token)
+    assert.equal(boardCommands.at(-1), '/api/reset')
+    assert.equal(stuck.ok, false)
+    assert.match(stuck.message, /accepted the reset, but Dartcounter could not confirm/)
   }
 }

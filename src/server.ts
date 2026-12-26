@@ -902,21 +902,16 @@ app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command']
     }
 
     const outcome = await commandLocalBoard(boardUrl, action)
-    if (outcome === 'UNCONFIRMED') {
-      res.status(502).json({ ok: false, message: 'Dartcounter could not confirm calibration finished. Check Board Manager before throwing.' })
-      return
-    }
-    if (outcome === 'STARTED' || outcome === 'ALREADY_RUNNING') {
-      res.json({ ok: true, message: outcome === 'STARTED' ? 'Board detection started. Ready to throw.' : 'Board detection is already running.' })
-      return
-    }
     const messages = {
+      STARTED: 'Board detection started. Ready to throw.',
+      ALREADY_RUNNING: 'Board detection is already running.',
+      RESET: 'Detection reset. Score any remaining draft manually if needed.',
       READY: 'Calibration finished. Ready to throw.',
-      READY_UNCONFIRMED: 'Board is ready to throw. Board Manager did not confirm a new calibration.',
-      DETECTION_STOPPED: 'Calibration finished. Start detection in Autodarts before throwing.',
+      READY_UNCONFIRMED: 'Board is ready to throw. Dartcounter could not confirm a new calibration.',
+      DETECTION_STOPPED: 'Calibration finished. Use Start board before throwing.',
       FINISHED: 'Calibration finished. Check that the board is ready before throwing.',
     }
-    res.json({ ok: true, message: outcome ? messages[outcome] : 'Detection reset. Score any remaining draft manually if needed.' })
+    res.json({ ok: true, message: messages[outcome] })
   } catch (error) {
     const reason = error instanceof Error ? error.message : ''
     const messages: Record<string, string> = {
@@ -924,6 +919,9 @@ app.post(['/api/auth/autodarts-board/test', '/api/auth/autodarts-board/command']
       BOARD_COMMAND_UNCONFIRMED: 'Board Manager did not confirm the command. Check the board before trying again.',
       BOARD_COMMAND_UNSUPPORTED: 'This version of Board Manager does not support that command.',
       BOARD_COMMAND_REJECTED: 'Board Manager rejected the command. Check the board and try again.',
+      BOARD_CALIBRATION_FAILED: 'Board Manager reported that calibration failed. Check the cameras and lighting in Board Manager, then try again.',
+      BOARD_CALIBRATION_UNCONFIRMED: 'Dartcounter could not confirm calibration finished. Check Board Manager before throwing.',
+      BOARD_RESET_UNCONFIRMED: 'Board Manager accepted the reset, but Dartcounter could not confirm the board is ready. Remove any darts and check Board Manager.',
       BOARD_START_UNCONFIRMED: 'Board Manager accepted the start command, but Dartcounter could not confirm detection is running. Check Board Manager before throwing.',
       BRIDGE_BOARD_DETECTION_STOPPED: 'Board Manager is reachable. Start detection in Autodarts and try again.',
       BRIDGE_BOARD_UNREACHABLE: 'Dartcounter could not reach Board Manager. Check the address and that the board is on a network the server can reach.',

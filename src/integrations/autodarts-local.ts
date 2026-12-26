@@ -10,8 +10,8 @@ const boardCommandPaths = {
   reset: { path: '/api/reset', method: 'POST' },
 }
 type BoardState = Awaited<ReturnType<typeof readBoardState>>
-type CalibrationOutcome = 'READY' | 'READY_UNCONFIRMED' | 'DETECTION_STOPPED' | 'FINISHED' | 'UNCONFIRMED'
-type BoardCommandOutcome = CalibrationOutcome | 'STARTED' | 'ALREADY_RUNNING'
+type CalibrationOutcome = 'READY' | 'READY_UNCONFIRMED' | 'DETECTION_STOPPED' | 'FINISHED'
+type BoardCommandOutcome = CalibrationOutcome | 'STARTED' | 'ALREADY_RUNNING' | 'RESET'
 const activeBoardCommands = new Set<string>()
 const boardWatchers = new Map<string, Set<(state: BoardState | null) => void>>()
 
@@ -19,6 +19,9 @@ const stateSchema = z.object({
   running: z.boolean(),
   event: z.string().nullish(),
   status: z.string().nullish(),
+})
+
+const throwsSchema = z.object({
   numThrows: z.number().int().min(0).max(3).optional(),
   throws: z.array(z.unknown()).max(3).nullish(),
 })
@@ -43,109 +46,137 @@ async function readBoardState(stateUrl: URL, signal?: AbortSignal) {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }).catch(() => { throw new Error('BRIDGE_BOARD_UNREACHABLE') })
   if (!response.ok) throw new Error('BRIDGE_BOARD_STATE_UNAVAILABLE')
-  const result = stateSchema.safeParse(await response.json().catch(() => null))
+  const raw: unknown = await response.json().catch(() => null)
+  const result = stateSchema.safeParse(raw)
   if (!result.success) throw new Error('BRIDGE_BOARD_INVALID_STATE')
   const state = result.data
   const event = boardMarker(state.event)
   const status = boardMarker(state.status)
-  const calibrating = status === 'calibrating' || event === 'calibrationstarted'
+  // The last event can outlive the status it describes.
+  const calibrating = status === 'calibrating' || (!status && event === 'calibrationstarted')
   const maintenance = calibrating || event === 'calibrationfinished' || event === 'manualreset'
-  if (state.running && !state.throws && state.numThrows !== 0 && !maintenance &&
-      event !== 'takeoutfinished' && status !== 'takeoutinprogress') {
+  const darts = throwsSchema.safeParse(raw)
+  const throws = darts.success ? (darts.data.numThrows === 0 ? [] : darts.data.throws ?? null) : null
+  return { event, status, running: state.running, calibrating, maintenance, throws }
+}
+
+async function readCaptureState(stateUrl: URL, signal?: AbortSignal) {
+  const state = await readBoardState(stateUrl, signal)
+  if (state.running && !state.throws && !state.maintenance &&
+      state.event !== 'takeoutfinished' && state.status !== 'takeoutinprogress') {
     throw new Error('BRIDGE_BOARD_INVALID_STATE')
   }
-  return { event, status, running: state.running, calibrating, maintenance, throws: state.numThrows === 0 ? [] : state.throws ?? [] }
+  return { ...state, throws: state.throws ?? [] }
 }
 
 export async function testLocalBoard(boardUrl: URL): Promise<void> {
-  const state = await readBoardState(new URL('/api/state', boardUrl))
+  const state = await readCaptureState(new URL('/api/state', boardUrl))
   if (!state.running) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
 }
 
 function boardIsEmpty(state: BoardState): boolean {
-  return state.throws.length === 0 && state.status !== 'takeoutinprogress' && state.status !== 'takeout'
+  return state.throws?.length === 0 && state.status !== 'takeoutinprogress' && state.status !== 'takeout'
 }
 
 function readyToThrow(state: BoardState): boolean {
   return state.running && !state.calibrating && (state.status === 'throw' || state.status === 'readytothrow')
 }
 
-async function waitForCalibration(stateUrl: URL, before: BoardState): Promise<{
+async function observeCalibration(stateUrl: URL, before: BoardState, signal: AbortSignal): Promise<{
   state: BoardState | null
-  outcome: CalibrationOutcome
+  outcome: CalibrationOutcome | 'FAILED' | 'UNCONFIRMED'
 }> {
-  const timeout = AbortSignal.timeout(20_000)
   let state: BoardState | null = null
   let sawCalibration = false
 
-  while (!timeout.aborted) {
-    state = await readBoardState(stateUrl, timeout).catch(() => null)
-    if (state?.calibrating) sawCalibration = true
-    // Board Manager can retain the finished event from the previous calibration.
-    if (state && !state.calibrating && state.event === 'calibrationfinished' &&
-        (before.event !== 'calibrationfinished' || sawCalibration)) {
-      if (!state.running) return { state, outcome: 'DETECTION_STOPPED' }
-      return { state, outcome: readyToThrow(state) ? 'READY' : 'FINISHED' }
+  while (!signal.aborted) {
+    const observed = await readBoardState(stateUrl, signal).catch(() => null)
+    if (signal.aborted) break
+    state = observed
+    if (state?.calibrating) {
+      sawCalibration = true
+    } else if (state) {
+      const newEvent = before.event !== state.event || sawCalibration
+      if ((state.event === 'calibrationfailed' && newEvent) || (state.status === 'error' && sawCalibration)) {
+        return { state, outcome: 'FAILED' }
+      }
+      // Board Manager can retain the finished event from the previous calibration.
+      if (state.event === 'calibrationfinished' && newEvent) {
+        if (!state.running) return { state, outcome: 'DETECTION_STOPPED' }
+        return { state, outcome: readyToThrow(state) ? 'READY' : 'FINISHED' }
+      }
+      if (sawCalibration && readyToThrow(state)) return { state, outcome: 'READY' }
     }
-    if (sawCalibration && state && readyToThrow(state)) return { state, outcome: 'READY' }
 
-    await delay(500, undefined, { signal: timeout }).catch(() => undefined)
+    await delay(500, undefined, { signal }).catch(() => undefined)
   }
 
   return { state, outcome: state && readyToThrow(state) ? 'READY_UNCONFIRMED' : 'UNCONFIRMED' }
 }
 
-async function waitForDetectionStart(stateUrl: URL): Promise<BoardState | null> {
-  const timeout = AbortSignal.timeout(10_000)
-  let state: BoardState | null = null
+async function waitForBoardState(stateUrl: URL, timeoutMs: number, matches: (state: BoardState) => boolean): Promise<BoardState | null> {
+  const timeout = AbortSignal.timeout(timeoutMs)
   while (!timeout.aborted) {
-    state = await readBoardState(stateUrl, timeout).catch(() => null)
-    if (state?.running && !state.calibrating) return state
+    const state = await readBoardState(stateUrl, timeout).catch(() => null)
+    if (state && matches(state)) return state
     await delay(500, undefined, { signal: timeout }).catch(() => undefined)
   }
-  return state
+  return null
 }
 
-export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boardCommandPaths): Promise<BoardCommandOutcome | null> {
+export async function commandLocalBoard(boardUrl: URL, action: keyof typeof boardCommandPaths): Promise<BoardCommandOutcome> {
   const origin = boardUrl.origin
   if (activeBoardCommands.has(origin)) throw new Error('BOARD_COMMAND_BUSY')
   activeBoardCommands.add(origin)
   let boardMayHaveChanged = false
   let stateAfterCommand: BoardState | null = null
+  const calibrationWatch = new AbortController()
   try {
     // Board settings are approved separately; check that the saved address still responds as Board Manager.
     const stateUrl = new URL('/api/state', boardUrl)
     const state = await readBoardState(stateUrl)
-    if (state.status === 'calibrating') throw new Error('BOARD_COMMAND_BUSY')
+    if (state.calibrating) throw new Error('BOARD_COMMAND_BUSY')
     if (action === 'start' && state.running) return 'ALREADY_RUNNING'
 
     boardMayHaveChanged = true
     const command = boardCommandPaths[action]
-    const response = await fetch(new URL(command.path, boardUrl), {
+    const request = fetch(new URL(command.path, boardUrl), {
       method: command.method,
       redirect: 'error',
       signal: AbortSignal.timeout(action === 'calibrate' ? 60_000 : 10_000),
-    }).catch(() => { throw new Error('BOARD_COMMAND_UNCONFIRMED') })
+    })
+    // Some releases finish calibration before replying to the POST.
+    const calibration = action === 'calibrate' ? observeCalibration(stateUrl, state, calibrationWatch.signal) : null
+    const response = await request.catch(() => { throw new Error('BOARD_COMMAND_UNCONFIRMED') })
     void response.body?.cancel().catch(() => undefined)
     if (!response.ok) {
       boardMayHaveChanged = response.status >= 500
       throw new Error(response.status === 404 || response.status === 405 ? 'BOARD_COMMAND_UNSUPPORTED' : 'BOARD_COMMAND_REJECTED')
     }
-    if (action === 'calibrate') {
-      const calibration = await waitForCalibration(stateUrl, state)
-      stateAfterCommand = calibration.state
-      return calibration.outcome
+    if (calibration) {
+      const timer = setTimeout(() => calibrationWatch.abort(), 20_000)
+      const { state: observed, outcome } = await calibration.finally(() => clearTimeout(timer))
+      stateAfterCommand = observed
+      if (outcome === 'FAILED') throw new Error('BOARD_CALIBRATION_FAILED')
+      if (outcome === 'UNCONFIRMED') throw new Error('BOARD_CALIBRATION_UNCONFIRMED')
+      return outcome
     }
     if (action === 'start') {
-      stateAfterCommand = await waitForDetectionStart(stateUrl)
-      if (!stateAfterCommand?.running || stateAfterCommand.calibrating) throw new Error('BOARD_START_UNCONFIRMED')
+      stateAfterCommand = await waitForBoardState(stateUrl, 10_000, (current) => current.running && !current.calibrating)
+      if (!stateAfterCommand) throw new Error('BOARD_START_UNCONFIRMED')
       return 'STARTED'
     }
 
-    // Let polling resume from the cleared state before telling the player to throw again.
-    stateAfterCommand = await readBoardState(stateUrl).catch(() => null)
-    return null
+    stateAfterCommand = await waitForBoardState(stateUrl, 5_000, (current) => {
+      const ready = readyToThrow(current) || (current.running && !current.calibrating && !current.status)
+      const cleared = current.throws?.length === 0 ||
+        (!current.throws && current.event === 'manualreset' && state.event !== 'manualreset')
+      return ready && cleared
+    })
+    if (!stateAfterCommand) throw new Error('BOARD_RESET_UNCONFIRMED')
+    return 'RESET'
   } finally {
+    calibrationWatch.abort()
     activeBoardCommands.delete(origin)
     // A command can clear the board even if its response was lost. Never interpret that as a scored takeout.
     if (boardMayHaveChanged) {
@@ -178,9 +209,10 @@ export async function watchLocalBoard(
   const origin = boardUrl.origin
   const stateUrl = new URL('/api/state', boardUrl)
   const controller = new AbortController()
-  let previousState = await readBoardState(stateUrl, controller.signal)
-  if (!previousState.running && previousState.status !== 'calibrating') throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
-  let throwsSeen = previousState.throws.length
+  const initialState = await readCaptureState(stateUrl, controller.signal)
+  let previousState: BoardState = initialState
+  if (!initialState.running && !initialState.calibrating) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
+  let throwsSeen = initialState.throws.length
   // Board Manager retains the previous visit in /api/state until the darts are pulled.
   let resumeOn: 'EMPTY_BOARD' | 'NEXT_THROW' | null = throwsSeen > 0 ? 'EMPTY_BOARD' : null
   let capturedDart = false
@@ -214,7 +246,7 @@ export async function watchLocalBoard(
     const interrupted = () => controller.signal.aborted || revision !== resetRevision || activeBoardCommands.has(origin)
     try {
       if (interrupted()) return
-      const state = await readBoardState(stateUrl, controller.signal)
+      const state = await readCaptureState(stateUrl, controller.signal)
       if (interrupted()) return
 
       const { event, status, throws } = state
@@ -224,7 +256,7 @@ export async function watchLocalBoard(
       const boardEmpty = boardIsEmpty(state)
       previousState = state
 
-      if (!state.running && status !== 'calibrating') throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
+      if (!state.running && !state.calibrating) throw new Error('BRIDGE_BOARD_DETECTION_STOPPED')
       if (state.maintenance) {
         resetCapture(throws.length === 0 ? null : 'NEXT_THROW')
         return
