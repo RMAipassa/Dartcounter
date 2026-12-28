@@ -1666,7 +1666,7 @@ function PlayerPanel({
       <div className="scoreMeta">
         {practice ? <span className="scoreChip">Darts <b>{practiceStats?.totals.dartsThrown ?? stats?.dartsThrown ?? thrown}</b></span> : <span className="scoreChip">Legs <b>{legWins}</b></span>}
         {practice && settings.practiceMode === 'X01' && leg ? <span className="scoreChip">Leg <b>{leg.legNumber}</b></span> : null}
-        {preview && outRule && !preview.isBust && !preview.didCheckout ? <span className="scoreChip">Darts left <b>{dartsLeft}</b></span> : null}
+        {preview && outRule && !preview.isBust && !preview.didCheckout ? <span className="scoreChip scoreDartsLeft">Darts left <b>{dartsLeft}</b></span> : null}
         {match?.settings.setsEnabled ? <span className="scoreChip">Sets <b>{stats?.setsWon ?? 0}</b></span> : null}
         {isX01 && settings.doubleIn && !isIn ? <span className="scoreChip">Not in</span> : null}
       </div>
