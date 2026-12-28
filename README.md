@@ -108,6 +108,8 @@ Run `npm run test:recovery` after installing the server and web dependencies to 
 
 If the Dartcounter server can reach your board directly, you can use **Connect from the Dartcounter server** instead. This saves the address to your Dartcounter account. The host can approve requests under **Account → Boards → Board requests** by opening Dartcounter via `localhost` or signing in as a server admin. A board saved on the scoring browser takes priority over an account board.
 
+When playing together at one board, the host can select **Use the host’s board** under **Board** in the match lobby before starting. Dartcounter uses that board for every turn. Guests can join with the room code on their own screens or be added to the lineup on the host’s screen.
+
 **Start board**, **Calibrate board**, and **Reset detection** appear above the dart keypad on the scoring page and under **Account → Boards** for a saved Board Manager address. Start detection from Dartcounter when the board is stopped. Remove the darts before calibrating or resetting. Use **Reset detection** if the board stays stuck on takeout. If a visit was already captured, review and submit it manually if needed.
 
 ### Autodarts configuration and bridge contract

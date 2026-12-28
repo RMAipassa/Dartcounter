@@ -1567,6 +1567,7 @@ const updateRoomMetaSchema = z.object({
   hostSecret: z.string().trim().min(1).max(128),
   title: z.string().trim().min(0).max(48).optional(),
   isPublic: z.boolean().optional(),
+  shareHostBoard: z.boolean().optional(),
 })
 
 const autodartsBindSchema = z.object({
@@ -1878,6 +1879,7 @@ function emitSnapshot(code: string) {
     room: {
       title: room.title,
       isPublic: room.isPublic,
+      shareHostBoard: room.shareHostBoard,
       createdAt: room.createdAt,
       tournamentMatch: tournamentMatch
         ? {
@@ -1896,7 +1898,7 @@ function emitSnapshot(code: string) {
         currentPlayerId,
         currentPlayerName,
         currentPlayerUserId,
-        missingPersonalDevice: Boolean(currentPlayerUserId) && !autodartsState.usesBrowserBoard &&
+        missingPersonalDevice: !room.shareHostBoard && Boolean(currentPlayerUserId) && !autodartsState.usesBrowserBoard &&
           !currentPlayerUser?.autodartsBoardUrl && !currentPlayerUser?.autodartsDeviceId?.trim(),
         boundUserId: room.autodartsBoundUserId,
         boundDeviceId: autodartsState.deviceId,
@@ -1952,9 +1954,11 @@ function getPersonalAutodartsBoard(userId: string, browserSocket?: Socket): Pers
 
 function bindPersonalAutodartsBoard(roomCode: string, userId: string, board: PersonalAutodartsBoard): void {
   const { deviceId, localBoardUrl, browserSocket } = board
-  const browserAdapter = browserSocket ? new BrowserAutodartsAdapter(browserSocket, userId) : undefined
-  const realAuth = localBoardUrl || browserAdapter ? undefined : getUserAutodartsCredentials(userId) ?? undefined
-  autodarts.bindRoom({ roomCode, deviceId, localBoardUrl, browserAdapter, runtimeMode: 'REAL', realAuth })
+  const browser = browserSocket
+    ? { socketId: browserSocket.id, adapter: new BrowserAutodartsAdapter(browserSocket, userId) }
+    : undefined
+  const realAuth = localBoardUrl || browser ? undefined : getUserAutodartsCredentials(userId) ?? undefined
+  autodarts.bindRoom({ roomCode, deviceId, localBoardUrl, browser, runtimeMode: 'REAL', realAuth })
 }
 
 function emitDailyBoardUpdate(scope: string, update: DailyBoardUpdate): boolean {
@@ -1965,7 +1969,16 @@ function emitDailyBoardUpdate(scope: string, update: DailyBoardUpdate): boolean 
   return true
 }
 
-function syncRoomAutodartsBinding(roomCode: string): void {
+function getHostBoardSocket(room: RoomState, userId: string, preferredSocketId: string | null): Socket | undefined {
+  const hostSockets = [...room.clients.values()]
+    .filter((client) => client.isHost && client.userId === userId)
+    .map((client) => io.sockets.sockets.get(client.socketId))
+    .filter((socket) => socket?.connected && socket.data.browserBoardUserId === userId)
+  // Keep the existing browser when the host joins from another screen.
+  return hostSockets.find((socket) => socket?.id === preferredSocketId) ?? hostSockets[0]
+}
+
+function syncRoomAutodartsBinding(roomCode: string, { restartCapture = false } = {}): void {
   const room = getRoom(roomCode)
   const state = autodarts.getRoomState(roomCode)
 
@@ -1994,9 +2007,11 @@ function syncRoomAutodartsBinding(roomCode: string): void {
     return
   }
 
-  const userId = room.playerUserIdByPlayerId[currentPlayerId]
+  const userId = room.shareHostBoard ? room.hostUserId : room.playerUserIdByPlayerId[currentPlayerId]
   const controller = io.sockets.sockets.get(room.controllerSocketIdByPlayerId[currentPlayerId])
-  const browserSocket = controller?.data.browserBoardUserId === userId ? controller : undefined
+  const browserSocket = room.shareHostBoard && userId
+    ? getHostBoardSocket(room, userId, state.browserSocketId)
+    : controller?.data.browserBoardUserId === userId ? controller : undefined
   const board = userId ? getPersonalAutodartsBoard(userId, browserSocket) : null
 
   if (!userId || !board) {
@@ -2005,7 +2020,7 @@ function syncRoomAutodartsBinding(roomCode: string): void {
     return
   }
 
-  if (room.autodartsBoundUserId === userId &&
+  if (!restartCapture && room.autodartsBoundUserId === userId &&
       autodarts.isBoundToBoard(roomCode, board.deviceId, board.localBoardUrl, Boolean(board.browserSocket))) {
     return
   }
@@ -2926,19 +2941,20 @@ io.on('connection', (socket) => {
 
   socket.on('lobby:updateRoomMeta', (raw, cb) => {
     try {
-      const { hostSecret, title, isPublic } = updateRoomMetaSchema.parse(raw)
+      const { hostSecret, title, isPublic, shareHostBoard } = updateRoomMetaSchema.parse(raw)
       const code = [...socket.rooms].find((r) => r.startsWith('room:'))?.slice(5)
       if (!code) throw new GameRuleError('NOT_IN_ROOM', 'Join a room first')
       const room = getRoom(code)
       assertHost(room, hostSecret)
       if (room.match.status !== 'LOBBY') throw new GameRuleError('NOT_IN_LOBBY', 'Game already started')
       if (room.match.lockedAt || totalTurnsInMatch(room.match) > 0) {
-        throw new GameRuleError('ROOM_META_LOCKED', 'Room visibility is locked after the first recorded turn')
+        throw new GameRuleError('ROOM_META_LOCKED', 'Room settings are locked after the first recorded turn')
       }
 
       updateSavedRoom(room, () => {
         if (typeof title === 'string') room.title = title.trim()
         if (typeof isPublic === 'boolean') room.isPublic = isPublic
+        if (typeof shareHostBoard === 'boolean') room.shareHostBoard = shareHostBoard
       })
 
       cb?.({ ok: true })
@@ -3061,7 +3077,8 @@ io.on('connection', (socket) => {
 
       addClient(room, { socketId: socket.id, name: room.match.players.find((player) => player.id === playerId)?.name ?? effectiveName, userId, deviceHash, isHost, role })
       const hadBrowserBoard = Boolean(socket.data.browserBoardUserId)
-      socket.data.browserBoardUserId = role === 'PLAYER' && userId === browserBoardUserId ? userId : undefined
+      const canConnectBoard = role === 'PLAYER' || (room.shareHostBoard && isHost && userId === room.hostUserId)
+      socket.data.browserBoardUserId = canConnectBoard && userId === browserBoardUserId ? userId : undefined
       setSocketUser(userId)
 
       socket.join(roomChannel(code))
@@ -3073,7 +3090,7 @@ io.on('connection', (socket) => {
 
       const controlledPlayerIds = Object.keys(room.controllerSocketIdByPlayerId).filter((id) => room.controllerSocketIdByPlayerId[id] === socket.id)
       cb?.({ ok: true, role, playerId, controlledPlayerIds, hostSecret: isHost ? room.hostSecret : undefined })
-      if (gameStarted && (role === 'PLAYER' || hadBrowserBoard)) {
+      if (gameStarted && (role === 'PLAYER' || hadBrowserBoard || socket.data.browserBoardUserId)) {
         syncRoomAutodartsBinding(code)
       }
       emitSnapshot(code)
@@ -3334,8 +3351,11 @@ io.on('connection', (socket) => {
       const input = toTurnInput({ settings: room.match.settings, total, darts })
 
       const turnResult = submitTurnForCurrentPlayer({ roomCode: code, input })
+      // If the visit was scored before takeout, wait for the old darts to clear
+      // before attributing throws from the shared board to the next player.
+      const restartCapture = room.shareHostBoard && !autodartsPendingTurnByRoomCode.get(code)?.boardCleared
       autodartsPendingTurnByRoomCode.delete(code)
-      syncRoomAutodartsBinding(code)
+      syncRoomAutodartsBinding(code, { restartCapture })
 
       const playerName = room.match.players.find((p) => p.id === turnResult.currentPlayerId)?.name ?? null
       io.to(roomChannel(code)).emit('room:turnAccepted', {
@@ -3459,7 +3479,7 @@ io.on('connection', (socket) => {
       autodartsPendingTurnByRoomCode.delete(code)
 
       cb?.({ ok: true })
-      syncRoomAutodartsBinding(code)
+      syncRoomAutodartsBinding(code, { restartCapture: room.shareHostBoard })
       emitSnapshot(code)
     } catch (err) {
       const e = err instanceof GameRuleError ? err : new GameRuleError('BAD_REQUEST', 'Invalid request')

@@ -167,6 +167,7 @@ test('restores matches and controllers after refresh and a forced server restart
     const guest = await client(server.url, sockets)
     const created = await emit(host, 'room:create', { name: 'Host', settings: x01, isPublic: true })
     const { code, hostSecret } = created
+    await emit(host, 'lobby:updateRoomMeta', { hostSecret, shareHostBoard: true })
     const { player: local } = await emit(host, 'lobby:addPlayer', { hostSecret, name: 'Local' })
     const remote = await emit(guest, 'room:join', { code, name: 'Remote' })
     await emit(host, 'lobby:startGame', { hostSecret, startingPlayerIndex: 0 })
@@ -246,6 +247,7 @@ test('restores matches and controllers after refresh and a forced server restart
     server = await startServer(cwd)
     const resumedHost = await client(server.url, sockets)
     const resumed = await eventWithSnapshot(resumedHost, 'room:join', { code, name: 'Host', hostSecret })
+    assert.equal(resumed.snapshot.room.shareHostBoard, true)
     assert.equal(resumed.snapshot.match.status, 'LIVE')
     assert.equal(resumed.snapshot.match.settings.startScore, 301)
     assert.equal(resumed.snapshot.match.leg.players[0].remaining, 241)
@@ -263,6 +265,7 @@ test('restores matches and controllers after refresh and a forced server restart
 
     const resumedAround = await client(server.url, sockets)
     const restoredAround = await eventWithSnapshot(resumedAround, 'room:join', { code: aroundRoom.code, name: 'Around', hostSecret: aroundRoom.hostSecret })
+    assert.equal(restoredAround.snapshot.room.shareHostBoard, false)
     assert.equal(restoredAround.snapshot.match.leg.players[0].remaining, 2)
     const resumedTraining = await client(server.url, sockets)
     const restoredPractice = await eventWithSnapshot(resumedTraining, 'room:join', {

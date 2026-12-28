@@ -155,6 +155,7 @@ export default function LobbyPage() {
   const isHost = Boolean(ownClient?.isHost && hostSecret)
   const canEdit = isHost && inLobby && !locked
   const autodarts = snap?.room?.autodarts
+  const shareHostBoard = Boolean(snap?.room?.shareHostBoard)
   const autodartsActiveUserId = snap?.room?.autodartsActiveUserId ?? null
   const autodartsActiveClient = autodartsActiveUserId
     ? (snap?.clients ?? []).find((c) => c.userId === autodartsActiveUserId)
@@ -171,7 +172,7 @@ export default function LobbyPage() {
     else if (ownClient) rememberRoomIdentity(code, ownClient.name, iAmPlayer ? 'SPECTATOR' : 'PLAYER')
   }
 
-  async function updateRoomMeta(patch: { title?: string; isPublic?: boolean }) {
+  async function updateRoomMeta(patch: { title?: string; isPublic?: boolean; shareHostBoard?: boolean }) {
     if (!canEdit) return
     const res = await getSocket(serverUrl).emitWithAck('lobby:updateRoomMeta', { hostSecret, ...patch })
     if (!res?.ok) setToast(res?.message ?? 'Could not update the lobby')
@@ -184,6 +185,7 @@ export default function LobbyPage() {
           <span className="eyebrow">{match?.status === 'FINISHED' ? 'Match complete' : 'Match lobby'}</span>
           <h1 className="title">{snap?.room?.title || 'Lobby'}</h1>
           {settings ? <div className="lobbyFormat"><strong>{formatName(settings)}</strong><span>{formatRules(settings)}</span></div> : <p className="subtitle">Connecting to room…</p>}
+          {shareHostBoard ? <span className="pill">Using the host’s board</span> : null}
         </div>
           <button className="btn roomCodeBtn" aria-label={`Copy room code ${code}`} onClick={async () => {
             try {
@@ -259,7 +261,11 @@ export default function LobbyPage() {
       <SectionPanel group="lobby" id="board" active={section}>
         <section className="card sectionCard col">
           <div className="row spread"><h2 className="sectionTitle">Autodarts</h2><span className="pill">{autodarts?.status === 'CONNECTED' ? 'Connected' : 'Not connected'}</span></div>
-          <p className="help sectionMuted">Each player can link a board to their account. It connects when it’s their turn.</p>
+          <label className="settingToggle"><input type="checkbox" checked={shareHostBoard} disabled={!canEdit}
+            onChange={(event) => void updateRoomMeta({ shareHostBoard: event.target.checked })} /> Use the host’s board</label>
+          <p className="help sectionMuted">{shareHostBoard
+            ? 'Everyone throws at the host’s board. Only the host needs to connect a board and keep their scoring tab open.'
+            : 'Each player can link their own board. Dartcounter switches boards when the turn changes.'}</p>
           <div className="row"><a className="btn" href="/account#boards" target="_blank" rel="noreferrer">My board settings</a><a className="btn" href="/autodarts" target="_blank" rel="noreferrer">Setup guide</a></div>
           {autodarts?.lastError ? <p className="formError">{autodarts.lastError}</p> : null}
           <details className="sectionFold"><summary>Connection details</summary><div className="row">
@@ -267,7 +273,7 @@ export default function LobbyPage() {
             <span className="pill">Runtime: {autodarts?.runtimeMode ?? 'MOCK'}</span>
             <span className="pill">Device: {autodarts?.deviceId ?? 'none'}</span>
             <span className="pill">Mode: {autodarts?.mockMode ?? '–'}</span>
-            <span className="pill">Active player: {autodartsActiveClient?.name ?? 'none'}</span>
+            <span className="pill">Board owner: {autodartsActiveClient?.name ?? 'none'}</span>
           </div></details>
         </section>
       </SectionPanel>

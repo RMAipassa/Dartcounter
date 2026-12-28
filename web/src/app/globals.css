@@ -308,6 +308,7 @@ input[type='checkbox'] { accent-color: var(--cta); }
 .scoringMenuSection > summary small { margin-inline-start: 8px; color: var(--muted); font-weight: 550; }
 .scoringMenuBody { padding: 2px 12px 12px; }
 .gameShell .menuPanel { width: min(560px, calc(100% - 24px)); }
+.scoringBoardTools[data-inline='true'] { display: none; }
 .gameShell :is(.entryBar .btn, .dartKeypad .btn, .multTab)[aria-pressed='true'] { background: var(--scoring-selected); border-color: var(--scoring-selected); color: var(--scoring-selected-ink); }
 @media (hover: hover) {
   .gameShell :is(.entryBar .btn, .dartKeypad .btn, .multTab)[aria-pressed='true']:not(:disabled):hover { background: var(--scoring-selected-hover); border-color: var(--scoring-selected-hover); }
@@ -423,7 +424,8 @@ input[type='checkbox'] { accent-color: var(--cta); }
   .mobileDockItem[aria-current='page'] { color: var(--accent); background: var(--accent-surface); }
   .grid3, .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sectionTabs { top: calc(61px + env(safe-area-inset-top)); }
-  .gameGrid[data-entry='true'] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(min-content, 1fr) minmax(min-content, 2fr); }
+  .gameGrid[data-entry='true'] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(min-content, 1fr); }
+  .gameGrid[data-entry='true'] .gamePlayers { flex: none; }
   .gameGrid[data-entry='true'] .gamePlayers[data-many='true'] { grid-template-columns: none; grid-auto-columns: minmax(140px, 45%); grid-auto-flow: column; overflow-x: auto; }
   .playerBigNum { font-size: clamp(45px, 15vw, 90px); }
   .gamePlayers[data-solo='true'] .playerBigNum { font-size: clamp(58px, 18vw, 110px); }
@@ -465,12 +467,45 @@ input[type='checkbox'] { accent-color: var(--cta); }
   .roomCodeBtn { min-width: 0; padding-inline: 9px; }
   .overviewHero:has(.roomCodeBtn) .overviewIdentity { flex-basis: 140px; }
   .nameRowActions .btn { padding-inline: 10px; }
+
+  .gamePage { --score-key-height: clamp(36px, 6.3dvh, 44px); gap: 8px; }
+  .gameGrid[data-entry='true'] .playerCard {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    padding: 7px 9px;
+    gap: 4px;
+  }
+  .gameGrid[data-entry='true'] .scoreCardHeader { grid-area: 1 / 1; }
+  .gameGrid[data-entry='true'] .scoreMeta { grid-area: 2 / 1; }
+  .gameGrid[data-entry='true'] .playerBigNum { grid-area: 1 / 2 / span 2; }
+  .gameGrid[data-entry='true'] .gamePlayers[data-solo='true'] .playerBigNum { font-size: clamp(42px, 14vw, 75px); }
+  .gameGrid[data-entry='true'] .gamePlayers:not([data-solo='true']) .playerBigNum { font-size: clamp(30px, 10vw, 62px); }
+  .gameGrid[data-entry='true'] .gamePlayers:not([data-solo='true']) .scoreAvatar { display: none; }
+  .gameGrid[data-entry='true'] :is(.scoreCardDetails, .playerCard > .scoreCheckout) { grid-column: 1 / -1; }
+  .gameGrid[data-entry='true'] .scoreCardDetails { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; }
+  .gameGrid[data-entry='true'] .scoreCheckout { min-height: 0; text-align: center; }
+  .gameGrid[data-entry='true'] .scoreCheckout:empty { position: absolute; }
+  .gameGrid[data-entry='true'] :is(.scoreDarts[data-editable='false'], .scoreRecents[data-empty='true']) { display: none; }
+  .scoreDarts .scoreDart, .scoreCardDetails > .btn { min-height: var(--score-key-height); padding-block: 3px; }
+  .scoreDarts .scoreDart { gap: 2px; white-space: nowrap; }
+  .gamePlayers[data-solo='true'] .scoreDart { flex-direction: row; gap: 4px; }
+  .scoreCardDetails > .btn { font-size: 12px; }
+  .scoreCardDetails .scoreChip { min-width: 20px; padding-inline: 4px; }
+  .scoreboardLabel { display: none; }
+
+  .turnEntry, .dartKeypad { gap: 5px; }
+  .turnEntry .entryDisplay { min-height: var(--score-key-height); }
+  .turnEntry :is(.btn, .padKey, .multTab) { min-height: var(--score-key-height); padding-block: 3px; }
+  .turnEntry .entrySubmit { min-height: max(42px, var(--score-key-height)); }
+  .turnEntry :is(.padGrid, .segGrid) { grid-auto-rows: minmax(var(--score-key-height), 1fr); gap: 4px; }
+  .scoringInlineBoardTools { display: none; }
+  .scoringBoardTools[data-inline='true'] { display: block; }
 }
 
 @media (max-width: 520px) {
   .scoringHeader { gap: 8px; }
   .scoringMenuTrigger { padding-inline: 9px; }
-  .scoreboardLabel { display: none; }
   .entryBar .btn { padding-inline: 8px; font-size: 12px; }
   .scoringHeader[data-compact='true'] .scoringMenuTrigger { width: 44px; padding: 0; }
   .scoringHeader[data-compact='true'] .scoringMenuTrigger > span { display: none; }
@@ -479,12 +514,21 @@ input[type='checkbox'] { accent-color: var(--cta); }
 }
 
 @media (max-width: 880px) and (max-height: 650px) {
-  .gameGrid[data-entry='true'] { grid-template-rows: auto minmax(min-content, 1fr); }
   .gameGrid[data-entry='true'] .playerCard { padding: 7px 9px; gap: 4px; }
-  .gameGrid[data-entry='true'] .gamePlayers { flex: none; }
   .turnEntry { gap: 5px; }
   .padGrid { gap: 4px; }
-  .entryDisplay { min-height: 40px; padding-block: 1px; }
+  .entryDisplay { padding-block: 1px; }
+}
+
+@media (max-width: 620px) and (max-height: 650px) {
+  :root .gameShell > .container { padding-block: 6px; }
+  .gamePage { --score-key-height: clamp(35px, 6.15dvh, 42px); }
+  .gamePage, .gameGrid { gap: 6px; }
+  .gameGrid[data-entry='true'] .gamePlayers[data-solo='true'] .playerBigNum { font-size: clamp(40px, 12vw, 62px); }
+  .gameGrid[data-entry='true'] .scoreRecents { display: none; }
+  .gameGrid[data-entry='true'] .scoreAverages { gap: 2px 6px; }
+  .turnEntry { padding: 6px; }
+  .turnEntry, .dartKeypad { gap: 4px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

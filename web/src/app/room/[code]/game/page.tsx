@@ -233,6 +233,7 @@ export default function GamePage() {
   const isPractice = settings?.gameType === 'PRACTICE'
   const practicePerDartOnly = Boolean(isPractice && settings.practiceMode !== 'X01')
   const autodarts = snap?.room?.autodarts
+  const shareHostBoard = Boolean(snap?.room?.shareHostBoard)
   const pendingCapture = match?.status === 'LIVE' ? snap?.room?.autodartsPending : null
   const pendingCaptureId = pendingCapture?.id
   const autodartsBuffer = pendingCapture?.darts ?? []
@@ -240,15 +241,15 @@ export default function GamePage() {
   const autodartsBufferReady = pendingCapture?.ready ?? false
   const autodartsBufferReason = pendingCapture?.reason ?? null
   const autodartsActiveUserId = snap?.room?.autodartsActiveUserId ?? null
-  const autodartsActivePlayerName = autodartsActiveUserId
+  const autodartsBoardOwnerName = autodartsActiveUserId
     ? (snap?.clients ?? []).find((c) => c.userId === autodartsActiveUserId)?.name ?? null
     : null
   const scoringClient = snap?.clients.find((client) => client.socketId === socketId)
   const isHost = Boolean(scoringClient?.isHost)
   const browserBoard = autodarts?.usesBrowserBoard ? getBrowserBoard() : null
-  const browserBoardUrl = browserBoard?.userId === autodartsActiveUserId ? browserBoard?.url : undefined
+  const browserBoardUrl = browserBoard && browserBoard.userId === autodartsActiveUserId ? browserBoard.url : undefined
   const showBoardControls = autodarts?.supportsBoardControls && autodartsActiveUserId && scoringClient?.userId === autodartsActiveUserId &&
-    (!autodarts.usesBrowserBoard || (Boolean(browserBoardUrl) && Boolean(currentPlayer && controls(currentPlayer.id))))
+    (!autodarts.usesBrowserBoard || (Boolean(browserBoardUrl) && socketId === autodarts.browserSocketId))
   function controls(playerId: string) {
     return Boolean(socketId && snap?.controllerSocketIdByPlayerId?.[playerId] === socketId)
   }
@@ -267,10 +268,14 @@ export default function GamePage() {
     autodartsBuffer.length > 0 &&
     autodartsBufferPlayerId === currentPlayer?.id
   const browserBoardProblem = autodarts?.usesBrowserBoard && autodarts.lastError ? boardErrorMessage(autodarts.lastError, true) : null
-  const boardStatus = autodarts?.status !== 'CONNECTED' ? browserBoardProblem
+  const boardWaiting = shareHostBoard
+    ? autodarts?.status === 'CONNECTING' ? 'Connecting to the host’s board…' : 'Host’s board disconnected. You can still score manually.'
+    : null
+  const boardStatus = autodarts?.status !== 'CONNECTED' ? browserBoardProblem ?? boardWaiting
     : pendingCapture?.boardCleared ? 'Darts removed'
     : autodartsBufferReason === 'RESET' ? 'Board capture cleared. Score this visit manually if needed.'
-    : autodartsControllingTurn ? 'Review your darts, then remove them to score.' : 'Autodarts connected'
+    : autodartsControllingTurn ? 'Review your darts, then remove them to score.'
+      : shareHostBoard ? 'Host’s board connected' : 'Autodarts connected'
   const canEditNow = match?.status === 'LIVE' && canSubmitByControl
   const canSubmitNow = canEditNow && (!autodartsControllingTurn || autodartsBufferReady)
   const autodartsReviewEdited =
@@ -655,13 +660,16 @@ export default function GamePage() {
     else if (card.right > visible.right) track.scrollLeft += card.right - visible.right
   }, [currentPlayer?.id, players.length])
 
+  const boardControls = showBoardControls && !finished
+    ? <AutodartsBoardControls serverUrl={serverUrl} browserBoardUrl={browserBoardUrl} disabled={submitting} showHelp={false} />
+    : null
   const scoringTools = (
     <ScoringMenuSection title="Scoring settings" hint={autodarts?.status === 'CONNECTED' ? 'Board connected' : 'Voice & Autodarts'}>
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <span className="pill">Autodarts: {autodarts?.status ?? 'DISCONNECTED'}</span>
             <span className="pill">Device: {autodarts?.deviceId ?? 'none'}</span>
-            <span className="pill">Active player board: {autodartsActivePlayerName ?? 'none'}</span>
+            <span className="pill">{shareHostBoard ? 'Shared board' : 'Active player board'}: {autodartsBoardOwnerName ?? 'none'}</span>
              {perDartOnly ? <span className="pill" style={{ color: 'var(--accent)' }}>Per-dart entry</span> : null}
             {autodartsLastDart ? <span className="pill">Last dart: {dartLabel(autodartsLastDart)}</span> : null}
             <button className="btn" onClick={() => void toggleVoiceInput()} disabled={finished}>
@@ -682,6 +690,7 @@ export default function GamePage() {
 
         </div>
 
+        {boardControls ? <div className="scoringBoardTools" data-inline={canEditNow}>{boardControls}</div> : null}
         {autodartsBuffer.length > 0 ? (
           <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
             <span className="pill">Buffer {autodartsBufferPlayerName ? `(${autodartsBufferPlayerName})` : ''}</span>
@@ -774,7 +783,7 @@ export default function GamePage() {
           revision={entryRevision}
           name={currentPlayer?.name ?? 'Enter visit'} remaining={isX01 && currentLegPlayer?.isIn ? currentLegPlayer.remaining : null}
           boardStatus={boardStatus}
-           boardControls={showBoardControls ? <AutodartsBoardControls serverUrl={serverUrl} browserBoardUrl={browserBoardUrl} disabled={submitting} showHelp={false} /> : null}
+           boardControls={canEditNow && boardControls ? <div className="scoringInlineBoardTools">{boardControls}</div> : null}
           canUndo={Boolean(leg?.turns.length || match?.currentLegIndex)}
           canEdit={canEditNow} canSubmit={canSubmitNow} submitting={submitting}
           onSubmit={(points) => void submitTurn(points === undefined ? undefined : { mode: 'TOTAL', total: points })} /> : null}
@@ -1663,7 +1672,7 @@ function PlayerPanel({
       </div>
       <div className="playerBigNum">{remaining ?? '–'}</div>
       <div className="scoreCardDetails">
-        {isCurrent && match?.status === 'LIVE' ? <div className="scoreDarts" role="group" aria-label="Darts thrown this visit">
+        {isCurrent && match?.status === 'LIVE' ? <div className="scoreDarts" data-editable={canSelectDarts} role="group" aria-label="Darts thrown this visit">
           {Array.from({ length: 3 }, (_, index) => {
             const dart = draftDarts?.[index]
             return <button key={index} type="button" className="btn scoreDart" data-filled={dart !== undefined}
@@ -1673,7 +1682,7 @@ function PlayerPanel({
             </button>
           })}
         </div> : null}
-        <div className="scoreRecents" aria-label="Last three visits">
+        <div className="scoreRecents" data-empty={!recent.length} aria-label="Last three visits">
           {Array.from({ length: 3 - recent.length }, (_, index) => <span key={`empty-${index}`} aria-hidden="true" className="scoreChip">–</span>)}
           {recent.map((turn) => <span key={turn.id} className="scoreChip" data-bust={turn.isBust} aria-label={turn.isBust ? 'Bust' : undefined}>{turn.isBust ? 'Bust' : turn.scoreTotal}</span>)}
         </div>

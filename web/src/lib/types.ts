@@ -57,6 +57,7 @@ export type AutodartsRoomState = {
   lastError: string | null
   supportsBoardControls: boolean
   usesBrowserBoard: boolean
+  browserSocketId: string | null
 }
 
 export type AutodartsPendingTurn = {
@@ -150,6 +151,7 @@ export type RoomSnapshot = {
       participationMode: 'ONLINE' | 'LOCAL'
     } | null
     autodartsActiveUserId?: string | null
+    shareHostBoard?: boolean
     autodartsRoutingDebug?: {
       enabled: boolean
       allowMockBinding: boolean

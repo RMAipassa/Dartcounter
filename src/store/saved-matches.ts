@@ -8,6 +8,7 @@ export type SavedMatch = {
   code: string
   title: string
   isPublic: boolean
+  shareHostBoard: boolean
   createdAt: number
   hostSecret: string
   hostUserId: string | null
@@ -34,6 +35,7 @@ export function readSavedMatches(settings: z.ZodType<GameSettings>): SavedMatch[
       code: roomCode,
       title: z.string(),
       isPublic: z.boolean(),
+      shareHostBoard: z.boolean().default(false),
       createdAt: index,
       hostSecret: z.string().min(1),
       hostUserId: z.string().nullable().default(null),

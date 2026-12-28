@@ -19,6 +19,7 @@ export type RoomState = {
   code: RoomCode
   title: string
   isPublic: boolean
+  shareHostBoard: boolean
   createdAt: number
   clients: Map<string, ClientInfo>
   hostSecret: string
@@ -45,8 +46,8 @@ export function restoreRooms(settings: z.ZodType<GameSettings>): RoomState[] {
 }
 
 function savedFields(room: RoomState): SavedMatch {
-  const { code, title, isPublic, createdAt, hostSecret, hostUserId, playerUserIdByPlayerId, guestDevicesByPlayerId, localOwnerByPlayerId, statsRecorded, match } = room
-  return { code, title, isPublic, createdAt, hostSecret, hostUserId, playerUserIdByPlayerId, guestDevicesByPlayerId, localOwnerByPlayerId, statsRecorded, match }
+  const { code, title, isPublic, shareHostBoard, createdAt, hostSecret, hostUserId, playerUserIdByPlayerId, guestDevicesByPlayerId, localOwnerByPlayerId, statsRecorded, match } = room
+  return { code, title, isPublic, shareHostBoard, createdAt, hostSecret, hostUserId, playerUserIdByPlayerId, guestDevicesByPlayerId, localOwnerByPlayerId, statsRecorded, match }
 }
 
 export function persistRoom(room: RoomState): void {
@@ -115,6 +116,7 @@ export function createRoom(args: { hostName: string; settings: GameSettings }): 
     code,
     title: '',
     isPublic: false,
+    shareHostBoard: false,
     createdAt: now,
     clients: new Map(),
     hostSecret,
@@ -169,7 +171,7 @@ export function listLiveRoomsForUser(userId: string): RoomState[] {
   return [...rooms.values()].filter((room) =>
     room.match.status === 'LIVE' &&
     room.clients.size > 0 &&
-    Object.values(room.playerUserIdByPlayerId).includes(userId),
+    ((room.shareHostBoard && room.hostUserId === userId) || Object.values(room.playerUserIdByPlayerId).includes(userId)),
   )
 }
 

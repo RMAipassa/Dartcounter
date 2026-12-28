@@ -17,6 +17,7 @@ export type AutodartsRoomState = {
   lastError: string | null
   supportsBoardControls: boolean
   usesBrowserBoard: boolean
+  browserSocketId: string | null
 }
 
 export type AutodartsDartEvent = {
@@ -89,7 +90,7 @@ type RoomBinding = {
   roomCode: string
   deviceId: string
   localBoardUrl?: string
-  usesBrowserBoard: boolean
+  browserSocketId: string | null
   runtimeMode: AutodartsRuntimeMode
   status: AutodartsConnectionStatus
   mockMode: AutodartsMockMode
@@ -515,7 +516,7 @@ export class AutodartsService extends EventEmitter {
     roomCode: string
     deviceId: string
     localBoardUrl?: string
-    browserAdapter?: AutodartsAdapter
+    browser?: { socketId: string; adapter: AutodartsAdapter }
     runtimeMode?: AutodartsRuntimeMode
     mockMode?: AutodartsMockMode
     realAuth?: {
@@ -536,7 +537,7 @@ export class AutodartsService extends EventEmitter {
       roomCode: args.roomCode,
       deviceId,
       localBoardUrl: args.localBoardUrl,
-      usesBrowserBoard: Boolean(args.browserAdapter),
+      browserSocketId: args.browser?.socketId ?? null,
       runtimeMode,
       status: 'CONNECTING',
       mockMode: args.mockMode ?? 'MANUAL',
@@ -548,7 +549,7 @@ export class AutodartsService extends EventEmitter {
       offInput: null,
     }
 
-    const adapter = args.browserAdapter ?? (
+    const adapter = args.browser?.adapter ?? (
       runtimeMode === 'MOCK'
         ? new MockAutodartsAdapter({
             enabled: this.enabled,
@@ -665,6 +666,7 @@ export class AutodartsService extends EventEmitter {
         lastError: null,
         supportsBoardControls: false,
         usesBrowserBoard: false,
+        browserSocketId: null,
       }
     }
 
@@ -677,15 +679,16 @@ export class AutodartsService extends EventEmitter {
       lastConnectedAt: binding.lastConnectedAt,
       lastEventAt: binding.lastEventAt,
       lastError: binding.lastError,
-      supportsBoardControls: this.enabled && (Boolean(binding.localBoardUrl) || binding.usesBrowserBoard),
-      usesBrowserBoard: binding.usesBrowserBoard,
+      supportsBoardControls: this.enabled && Boolean(binding.localBoardUrl || binding.browserSocketId),
+      usesBrowserBoard: Boolean(binding.browserSocketId),
+      browserSocketId: binding.browserSocketId,
     }
   }
 
   public isBoundToBoard(roomCode: string, deviceId: string, localBoardUrl?: string, usesBrowserBoard = false): boolean {
     const binding = this.bindings.get(roomCode)
     return !!binding && binding.status !== 'DISCONNECTED' && binding.deviceId === deviceId &&
-      binding.localBoardUrl === localBoardUrl && binding.usesBrowserBoard === usesBrowserBoard
+      binding.localBoardUrl === localBoardUrl && Boolean(binding.browserSocketId) === usesBrowserBoard
   }
 
   public emitMockDart(roomCode: string, dart: Dart, source: AutodartsDartEvent['source'] = 'MOCK_MANUAL'): AutodartsDartEvent {

@@ -92,9 +92,10 @@ async function exerciseBrowserBoards(t) {
 
   const first = await player('First')
   const second = await player('Second')
+  const settings = { gameType: 'X01', startScore: 301, legsToWin: 1, setsEnabled: false, setsToWin: 0, doubleOut: true, doubleIn: false, masterOut: false }
   const { code, hostSecret, playerId } = await emit(first.socket, 'room:create', {
     ...first.identity,
-    settings: { gameType: 'X01', startScore: 301, legsToWin: 1, setsEnabled: false, setsToWin: 0, doubleOut: true, doubleIn: false, masterOut: false },
+    settings,
   })
   await emit(first.socket, 'room:join', { ...first.identity, code, hostSecret })
   const { playerId: secondPlayerId } = await emit(second.socket, 'room:join', { ...second.identity, code })
@@ -157,6 +158,53 @@ async function exerciseBrowserBoards(t) {
   })()
   first.socket.emit('autodarts:browserInput', { captureId: dailyCapture, input: firstDart })
   assert.deepEqual(await dartReceived, { captureId: 'browser-daily', type: 'DART', dart: firstDart })
+
+  const shared = await emit(first.socket, 'room:create', { ...first.identity, settings })
+  await emit(first.socket, 'room:join', { ...first.identity, code: shared.code, hostSecret: shared.hostSecret })
+  const friend = await emit(second.socket, 'room:join', { ...second.identity, code: shared.code })
+  const guest = await emit(first.socket, 'lobby:addPlayer', { hostSecret: shared.hostSecret, name: 'Local guest' })
+  const denied = await second.socket.timeout(3000).emitWithAck('lobby:updateRoomMeta', { hostSecret: 'wrong', shareHostBoard: true })
+  assert.equal(denied.code, 'NOT_HOST')
+  const modeChanged = snapshotWhere(second.socket, (s) => s.room.shareHostBoard)
+  await emit(first.socket, 'lobby:updateRoomMeta', { hostSecret: shared.hostSecret, shareHostBoard: true })
+  await modeChanged
+
+  const sharedWatch = once(first.socket, 'autodarts:browserWatch', { signal: AbortSignal.timeout(3000) })
+  await emit(first.socket, 'lobby:startGame', { hostSecret: shared.hostSecret, startingPlayerIndex: 1 })
+  const sharedCapture = await connectCapture(first, sharedWatch)
+  const friendVisit = snapshotWhere(second.socket, (s) => s.room.autodartsPending?.boardCleared)
+  first.socket.emit('autodarts:browserInput', { captureId: sharedCapture, input: firstDart })
+  first.socket.emit('autodarts:browserInput', { captureId: sharedCapture, input: 'TAKEOUT' })
+  const sharedFriend = await friendVisit
+  assert.equal(sharedFriend.room.autodarts.browserSocketId, first.socket.id)
+  assert.equal(sharedFriend.room.autodartsPending.playerId, friend.playerId)
+  assert.deepEqual(sharedFriend.room.autodartsPending.darts, [firstDart])
+  await emit(second.socket, 'game:submitTurn', {
+    darts: [firstDart], autodarts: { captureId: sharedFriend.room.autodartsPending.id, onTakeout: true },
+  })
+
+  // The host's connection stays on the same board when the next player is a local guest.
+  const guestVisit = snapshotWhere(first.socket, (s) => s.room.autodartsPending?.playerId === guest.player.id)
+  first.socket.emit('autodarts:browserInput', { captureId: sharedCapture, input: secondDart })
+  const sharedGuest = await guestVisit
+  assert.deepEqual(sharedGuest.room.autodartsPending.darts, [secondDart])
+  assert.equal(sharedGuest.room.autodartsPending.boardCleared, false)
+
+  // A manual score before takeout should rearm so still-detected darts don't count for the next player.
+  const rearmed = once(first.socket, 'autodarts:browserWatch', { signal: AbortSignal.timeout(3000) })
+  await emit(first.socket, 'game:submitTurn', {
+    darts: [secondDart], autodarts: { captureId: sharedGuest.room.autodartsPending.id, onTakeout: false },
+  })
+  const rearmedCapture = await connectCapture(first, rearmed)
+  assert.notEqual(rearmedCapture, sharedCapture)
+  const hostVisit = snapshotWhere(first.socket, (s) => s.room.autodartsPending?.boardCleared)
+  first.socket.emit('autodarts:browserInput', { captureId: sharedCapture, input: secondDart })
+  first.socket.emit('autodarts:browserInput', { captureId: rearmedCapture, input: firstDart })
+  first.socket.emit('autodarts:browserInput', { captureId: rearmedCapture, input: 'TAKEOUT' })
+  const sharedHost = await hostVisit
+  assert.equal(sharedHost.room.autodartsPending.playerId, shared.playerId)
+  assert.deepEqual(sharedHost.room.autodartsPending.darts, [firstDart])
+  assert.deepEqual(sharedHost.match.leg.players.map((p) => p.remaining), [301, 281, 285])
 }
 
 async function exerciseBoard(t, source) {

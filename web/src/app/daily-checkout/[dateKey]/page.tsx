@@ -283,6 +283,10 @@ export default function DailyCheckoutGamePage() {
     setError(null)
   }
 
+  const boardControls = remaining !== 0 && boardState?.supportsBoardControls && (!boardState.usesBrowserBoard || browserBoardUrl)
+    ? <AutodartsBoardControls serverUrl={serverUrl} browserBoardUrl={browserBoardUrl} disabled={busy} showHelp={false} />
+    : null
+
   return (
     <main className="gamePage">
       <ScoringHeader title="Daily checkout" detail={view?.dateKey ?? dateKey} back="/daily-checkout" backLabel="Back to calendar" />
@@ -309,8 +313,7 @@ export default function DailyCheckoutGamePage() {
               : boardState.lastError ? (boardState.usesBrowserBoard ? boardErrorMessage(boardState.lastError, true) : boardState.lastError)
                 : boardState.status === 'CONNECTING' ? 'Connecting to Autodarts…' : 'Autodarts disconnected'}
           </div> : null}
-          {boardState?.supportsBoardControls && (!boardState.usesBrowserBoard || browserBoardUrl) ?
-            <AutodartsBoardControls serverUrl={serverUrl} browserBoardUrl={browserBoardUrl} disabled={busy} showHelp={false} /> : null}
+          {boardControls ? <div className="scoringInlineBoardTools">{boardControls}</div> : null}
           <DartKeypad darts={darts} revision={revision} onDartChange={(index, dart) => {
             const draft = dartsRef.current.slice()
             draft[index] = dart
@@ -321,6 +324,9 @@ export default function DailyCheckoutGamePage() {
       </div>
 
       <ScoringMenu>
+        {boardControls ? <div className="scoringBoardTools" data-inline="true">
+          <ScoringMenuSection title="Autodarts">{boardControls}</ScoringMenuSection>
+        </div> : null}
         <ScoringMenuSection title="Run settings">
           <div className="row">
             <button className="btn" onClick={resetRun} disabled={busy || view == null}>Reset run</button>
